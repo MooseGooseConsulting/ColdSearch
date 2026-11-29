@@ -375,7 +375,10 @@ test("keys status reports what it could not read in place: a rejected key, a mis
     assert.equal(provider.points_at, null);
     assert.match(provider.slot_note, /holds its own value/);
     const byKey = (name) => provider.accounts.find((account) => account.keys.includes(name));
-    assert.match(byKey("FIRECRAWL_API_KEY_1").unknown, /key rejected by the usage endpoint \(HTTP 401\)/);
+    // KEY_1 is a working key; only KEY_3 was revoked. A rejected key's note says so,
+    // and it does not spill onto the readable key of the same team.
+    assert.equal(byKey("FIRECRAWL_API_KEY_1").unknown, null);
+    assert.equal(byKey("FIRECRAWL_API_KEY_1").remaining, 1200);
     assert.match(byKey("FIRECRAWL_API_KEY_3").unknown, /key rejected by the usage endpoint \(HTTP 401\)/);
     assert.match(byKey("FIRECRAWL_API_KEY_4").unknown, /Could not read FIRECRAWL_API_KEY_4 in Doppler example-project\/prd: Doppler Error: Could not find requested secret/);
     assert.equal(byKey("FIRECRAWL_API_KEY_4").remaining, null);
