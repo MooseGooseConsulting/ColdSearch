@@ -6,7 +6,9 @@ Perplexity, SearXNG.
 For each provider this file records the programmatic surface as published
 today, whether a machine-readable API document or a hosted MCP server exists,
 pricing and limits, the failure signals, and the recipe to connect it to
-`coldsearch mcp` (`docs/components/gateway.md`).
+`coldsearch mcp`, the gateway subcommand on the unmerged `feat/mcp-gateway`
+branch (PR #115). The guide, `docs/components/gateway.md`, is on that branch
+too; neither is in this tree yet.
 
 ## Method and limits of this research
 

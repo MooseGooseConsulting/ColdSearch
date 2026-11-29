@@ -1,7 +1,7 @@
 # Commodity vs buy: what the gateway should do itself (2026-11-27)
 
 - **Nature:** analysis and design proposal. Nothing built, tested or bought.
-- **Inputs:** today's gateway tool inventory (298 tools, 10 upstreams), `docs/components/gateway.md`, the vendor snapshots in this folder, and pages read today (listed at the end).
+- **Inputs:** today's gateway tool inventory (298 tools, 10 upstreams), `docs/components/gateway.md` (gateway branch `feat/mcp-gateway`, PR #115; not in this tree), the vendor snapshots in this folder, and pages read today (listed at the end).
 - **Allowances assumed:** Firecrawl 3,000–4,500 credits a month across three teams, 1 credit a page (`idea-key-slot-rotator-dashboard.md` measures 3,500 plan credits, about 2,450 left this period). Tavily 1,000 a month per account. Bright Data 5,000 requests a month. TinyFish search and fetch $0.
 - **Assumed, not measured:** the share of pages needing a render or a paid unlock. Build step 2 measures it.
 

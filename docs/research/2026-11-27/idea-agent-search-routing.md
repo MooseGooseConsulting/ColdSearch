@@ -174,8 +174,12 @@ Why: these cost 10 to 1,000 times a search, and several are uncapped by default.
 - Firecrawl scrape of X or social-profile URLs. Why: 30 and 5 to 40 credits, not 1.
 - Firecrawl search with scrape formats, or `limit` above 10. Why: adds credits per result.
 - A crawl without `limit`; prefer `map`, then scrape chosen pages.
-- Retrying a tool that returned 402. Why: 402 means the allowance is empty; move on.
-  On 429, wait and retry.
+- Treating every 402 as an empty allowance. Why: 402 is a status, not a scope.
+  Exa's `API_KEY_BUDGET_EXCEEDED` is key-level; other keys on that team still
+  work. `NO_MORE_CREDITS` and `TEAM_BUDGET_EXCEEDED` are team-level; the whole
+  team is done. Firecrawl's per-key spend limits also return 402. Switch to
+  another key on a key-level code; abandon the provider only on a team or
+  account code. On 429, wait and retry.
 
 ## Report
 
