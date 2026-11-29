@@ -53,7 +53,7 @@ policy = "in-order"
 | `project`, `config` | Passed to every `doppler` call as `-p` and `-c`, so the working directory and any `doppler setup` scope have no say |
 | `policy` | How `keys rotate` chooses; see below |
 | `floor` | An account with this much allowance or less counts as spent |
-| `base_url` | Origin of the provider's usage endpoint. For tests; leave unset otherwise |
+| `base_url` | Origin of the provider's usage endpoint. For tests; leave unset otherwise. Must be `https:` unless it names a loopback host |
 
 Supported providers: `firecrawl`, `tavily`, `serper`, `exa`, `parallel`. The
 table holds secret names only, never a key. A config with only `[keys]` blocks
@@ -90,6 +90,12 @@ A usage request follows a redirect only while it stays on the provider's
 origin. A provider that answers with a redirect to another host is reported as
 unknown instead, so the key's header is never sent anywhere the configured
 `base_url` did not name.
+
+`base_url` is sent the provider key in an auth header, so it must be `https:`;
+`http:` is accepted only for a loopback host (`localhost`, a `127.0.0.1`-style
+address, or `[::1]`), which keeps a local test server usable without putting a
+real key on the network in cleartext. Any other `http:` origin is refused when
+the config loads.
 
 For `exa` and `parallel` the pool keys are not read from Doppler at all. When
 `[keys] ledger` is set, status shows what the [gateway](gateway.md) ledger

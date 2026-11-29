@@ -62,6 +62,12 @@ function dopplerName(value: unknown, field: string, what: string): string {
   return value;
 }
 
+/** Loopback hostnames an `http:` usage endpoint may name. */
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
 /**
  * Read the `[keys]` table of a parsed config into a validated shape.
  * Throws with a `[keys]`-prefixed message naming the bad field. Secret names
@@ -117,12 +123,23 @@ export function resolveKeysConfig(raw: unknown): KeysConfig {
 
     let baseUrl: string | undefined;
     if (block.base_url !== undefined) {
+      let parsed: URL;
       try {
         if (typeof block.base_url !== "string") throw new Error("not a string");
-        baseUrl = new URL(block.base_url).toString().replace(/\/+$/, "");
+        parsed = new URL(block.base_url);
       } catch {
         throw keysError("config", `[keys] ${name}.base_url is not a valid URL`);
       }
+      // The provider key is sent to this origin in an auth header. Over plain
+      // http anyone on the network path can read it, so https is required;
+      // a loopback origin cannot be observed from off the machine.
+      if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))) {
+        throw keysError(
+          "config",
+          `[keys] ${name}.base_url must use https except for a loopback host: the provider key is sent there in an auth header, so plain http would expose it to the network`
+        );
+      }
+      baseUrl = parsed.toString().replace(/\/+$/, "");
     }
 
     providers.push({

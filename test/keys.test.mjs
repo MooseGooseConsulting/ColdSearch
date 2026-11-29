@@ -258,6 +258,27 @@ test("[keys] config errors name the field, and defaults are soonest-reset with a
   assert.equal(resolved.ledgerPath, undefined);
 });
 
+test("[keys] base_url must be https except for a loopback host, because the provider key goes there in a header", () => {
+  const block = (base_url) => ({ exa: { slot: "EXA_API_KEY", pool: ["EXA_API_KEY_1"], project: "example-project", config: "prd", base_url } });
+  const refused = /\[keys\] exa\.base_url must use https except for a loopback host: the provider key is sent there in an auth header/;
+
+  // A plain-http origin off the machine puts the key on the wire in cleartext.
+  assert.throws(() => resolveKeysConfig(block("http://usage.example")), refused);
+  assert.throws(() => resolveKeysConfig(block("http://10.0.0.5:8080/usage")), refused);
+  // Another scheme cannot carry it either.
+  assert.throws(() => resolveKeysConfig(block("ftp://usage.example")), refused);
+
+  // https anywhere is fine, and a test server on loopback keeps its plain http.
+  assert.equal(resolveKeysConfig(block("https://usage.example/keys/")).providers[0].baseUrl, "https://usage.example/keys");
+  for (const [url, expected] of [
+    ["http://127.0.0.1:8080/", "http://127.0.0.1:8080"],
+    ["http://localhost:9", "http://localhost:9"],
+    ["http://[::1]:9/", "http://[::1]:9"],
+  ]) {
+    assert.equal(resolveKeysConfig(block(url)).providers[0].baseUrl, expected);
+  }
+});
+
 test("each reader turns its provider's usage response into remaining, limit and period end, sending the key in a header only", async () => {
   const server = await usageServer();
   try {
