@@ -18,7 +18,7 @@ Not covered: latency of the `doppler:` key path, and whether Firecrawl's per-res
 
 ### Host with no config
 
-- Every command throws "Config file not found … Create one" (`src/config.ts:66-73`). The error is visible.
+- Every command that loads the config throws "Config file not found … Create one" (`src/config.ts:66-73`); the error is visible. `config doctor` is the one caller that catches it, reporting an invalid config instead (`src/cli.ts:1184-1215`). The offline surfaces never load it: `--help`/`-h` and `--version`/`-v` exit during argument parsing (`src/cli.ts:452-462`), `tool list` and `tool info` read only the static profile catalogue (`src/cli.ts:1220-1287`), and `config init` writes a starter file without loading one (`src/cli.ts:1123-1152`).
 - `config init` writes empty pools (`src/config.ts:165-175`), so the next search fails with "No providers configured for search" (`src/providers.ts:171`).
 - No zero-config path exists.
 
@@ -34,7 +34,7 @@ Not covered: latency of the `doppler:` key path, and whether Firecrawl's per-res
 
 - **Doppler.** The call is `doppler secrets get NAME --plain` with no `--project`/`--config`/`cwd` (`src/engine/keypool.ts:199-206`). Resolution therefore depends on Doppler's directory scope or `DOPPLER_*` environment in whatever repository the caller happens to be in. stderr is discarded and replaced with a fixed "Ensure Doppler is authenticated" message (`keypool.ts:213`), so an auth failure cannot be told apart from a missing secret or the wrong project.
 - **Example config placeholder.** `config.example.toml` puts SearXNG in the search pool with `baseUrl = "https://search.example.internal"`. See defect 1.
-- **POST requests get zero retries and a 10-second timeout.** No adapter sets `allowNonIdempotentRetries` (`src/http.ts:24,188-190`). That covers Tavily, Exa, Serper, Firecrawl and Bright Data. Firecrawl search also scrapes markdown for every result (`src/adapters/firecrawl.ts:173-178`) inside that 10 seconds.
+- **POST requests get zero retries and a 10-second default timeout.** No adapter sets `allowNonIdempotentRetries` (`src/http.ts:24,188-190`). That default covers Tavily search and extract, Exa, Serper, Firecrawl and Bright Data SERP. Two POST paths override it: Tavily crawl sets 120 s (`src/adapters/tavily.ts:246`), and Bright Data extract honours an `unlockerTimeoutMs` provider option (`src/adapters/brightdata.ts:163-196`). Firecrawl search also scrapes markdown for every result (`src/adapters/firecrawl.ts:173-178`) inside that 10-second default.
 
 ### Overhead per call
 

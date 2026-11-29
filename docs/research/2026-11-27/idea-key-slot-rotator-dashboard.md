@@ -28,7 +28,7 @@ One process, every 10 minutes, for every pool account (not only the one in the s
 | Provider | Call | Stored | Gap |
 | - | - | - | - |
 | Tavily | `GET /usage` | `account.plan_usage`, `plan_limit` | No period dates in the response; reset day is configured per account and corrected when usage drops. |
-| Firecrawl | `GET /v2/team/credit-usage` | `remainingCredits`, `planCredits`, `billingPeriodEnd` | Whether the call costs credits is undocumented; watch the first day. |
+| Firecrawl | `GET /v2/team/credit-usage` | `remainingCredits`, `planCredits`, `billingPeriodStart`, `billingPeriodEnd` | Whether the call costs credits is undocumented; watch the first day. Period fields can be null (`firecrawl.md` §3.1). |
 | Serper | `GET /account` | balance | Hourly is enough. |
 | Exa | none with an ordinary key | ledger, see 1.3 | |
 | Parallel | none with the API key | display "single org, unmetered" | Balance needs a device-flow token whose refresh token rotates on every use; defer. |
@@ -39,7 +39,7 @@ Storage is VictoriaMetrics gauges labelled `provider`, `account` (alias): `remai
 
 | Provider | Shape | Rule |
 | - | - | - |
-| Firecrawl | monthly per team, different reset days | **Earliest reset first**: among accounts above the floor, pick the one whose period ends soonest, so credit that is about to lapse is spent first. |
+| Firecrawl | monthly per team, different reset days | **Earliest reset first**: among accounts eligible to swap in (§1.4), pick the one whose period ends soonest, so credit that is about to lapse is spent first. |
 | Tavily | monthly per account | Same rule. If all reset on the same day it reduces to "lowest remaining above the floor first". Today that means finish the account at 883 used, then the one at 339; the third is spent. |
 | Exa | fixed balances, no endpoint | **Sticky until dead**, smallest balance first. Nothing lapses, so the only goal is no outage. |
 | Parallel, Serper | one account | No rotation; display only. |
@@ -149,9 +149,18 @@ allowances:
 Consequences for the design above:
 
 - **Group by team, not by key.** The poller should treat keys with the same
-  `billingPeriodStart` as one account, and the rotator should hold one pool
-  entry per team. Rotating between two keys of one team spends the same
-  credits.
+  non-null `billingPeriodStart` as one account, and the rotator should hold
+  one pool entry per team. Rotating between two keys of one team spends the
+  same credits. Firecrawl's period fields are nullable (`firecrawl.md` §3.1),
+  so a null start date is not evidence of a shared team: two keys that both
+  report null must not be merged into one allowance on that basis. Fall back
+  to the spend probe used below, or keep them separate.
 - **Team C is nearly spent** until its period ends, which is the case the
-  rotator exists for: it should sit last until 2026-12-22, then first.
+  rotator exists for. At 87 credits it clears the 75-credit floor but not the
+  150-credit swap-in threshold (§1.4), so it is not selectable now. Reset
+  order alone would rank it first, since 2026-12-22 is the soonest end date;
+  the swap-in gate, not the reset rule, is what holds it last. After the
+  reset its next period ends around 2027-01-22, later than A (2026-12-23) and
+  B (2026-12-24), so earliest-reset then ranks it behind both: it becomes
+  first only after A and B reset, or earlier if both fall below the floor.
 - A second key on team A is a spare if the first is revoked.
