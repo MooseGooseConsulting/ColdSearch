@@ -1,113 +1,92 @@
 # MCP gateway
 
-`coldsearch mcp` is one MCP server that agents connect to in place of each
-search provider's own. It offers every operation of the providers' APIs as a
-tool and adds three things: it holds the keys, it records every call in full,
-and it hands agents the curated skills in `skills/`.
+`coldsearch mcp` is intended to run once on the internal network. Agents
+connect to its authenticated HTTP `/mcp` endpoint. The gateway serves approved
+tools and skills and owns credentials, tool configuration, and the call
+ledger. Providers still perform the searches and return their native results.
 
-Status: first version (2026-11-27). Verified live against Exa, Firecrawl,
-Parallel and Tavily through their API documents, and Bright Data and TinyFish
-through their hosted MCP servers. context.dev has a preset taken from its
-documentation and has not been run.
+## Target serving paths
 
-## Two kinds of upstream
+| What the provider publishes | How ColdSearch serves it |
+|------------------------------|--------------------------|
+| Runnable MCP server | Run an approved version on our infrastructure and connect the gateway to that deployment. |
+| API specification or documented HTTP operations | Use a pinned local specification or a local adapter and call the provider's HTTP API directly. |
+| Hosted-only MCP | Capture its tool contract for review. Implement selected operations against a supported provider API where possible. Operations without a usable API remain unavailable until there is a locally controlled implementation. |
+| One or more skills | Review and serve an approved version of each selected skill, including the files it needs. |
 
-| Kind | Tools come from | Use for |
-|------|-----------------|---------|
-| `openapi` | The vendor's published OpenAPI document: one tool per operation, with every path, query and body parameter | Vendors that publish one. Default for `exa`, `firecrawl`, `parallel`, `tavily` |
-| `mcp` | The vendor's hosted MCP server, passed through unchanged | Vendors with no API document, or tools only their MCP server has. Default for `brightdata`, `tinyfish`, `context` |
+Track tool and skill artifacts by provider and variant. One provider may
+publish several overlapping MCP servers, API surfaces, or skills.
 
-`openapi` is the default where it exists because hosted MCP servers expose a
-small part of the API. Exa's lists 3 tools and its search takes 3 parameters;
-its API document has 64 operations and its search takes 23. The hosted MCP
-servers stay reachable under the presets `examcp`, `firecrawlmcp`,
-`parallelmcp` and `tavilymcp`, and both kinds can be configured side by side.
+## Provider update workflow
 
-## Run it
+1. A scheduled or manually triggered job downloads published releases, API
+   specifications, and skills. For hosted-only MCPs, it captures discovery
+   metadata such as `tools/list`. Store the source and version or digest of
+   the candidate. Keep credentials out of the capture.
+2. Compare the candidate with the approved version. Flag added or removed
+   tools, changes to descriptions, schemas or defaults, changed endpoints,
+   authentication and required configuration, and changes to skill text or
+   referenced files. Show which enabled variants and operations changed.
+3. Review the diff and validate affected calls against their pinned contract.
+   Promote approved artifacts together and retain the previous versions for
+   rollback. The job's discovery output cannot change what deployed agents
+   can list or call until approval and deployment.
 
-```bash
-# One agent, over stdio
-coldsearch mcp --config ~/.config/coldsearch/config.toml
+## Draft deployment
 
-# Many agents, over HTTP at /mcp
-COLDSEARCH_GATEWAY_TOKEN=... coldsearch mcp --http --host 0.0.0.0 --port 8787
-```
+The current draft implements the shared endpoint, API and MCP connector
+paths, key handling, call records, and local skill files. Pinning, automated
+change reports, and enforcing the approved runtime paths are planned. The
+prototype can still forward calls to vendor-hosted MCP servers and refresh
+tool lists or specifications from remote URLs.
 
-HTTP mode binds to `127.0.0.1` by default. It refuses any other bind address
-unless `COLDSEARCH_GATEWAY_TOKEN` is set; clients then send
-`Authorization: Bearer <token>`. `GET /healthz` answers without a token.
-
-Operator messages go to stderr. In stdio mode stdout carries the protocol.
-
-## Configure it
+For a trial of the intended API path, supply a local reviewed OpenAPI file
+instead of relying on a preset's remote specification. Put the file at the
+configured path before starting the service.
 
 ```toml
 [gateway]
-mode = "all"                      # or "lazy"; see below
-# ledger = "~/.config/coldsearch/gateway-ledger.jsonl"
-# state  = "~/.config/coldsearch/gateway-state.json"
-# skills_dir = "<package>/skills"
-# log_arguments = true            # false keeps tool arguments out of the ledger
-# log_payloads = true             # false stops saving full requests and responses
-# payload_dir = "<ledger directory>/gateway-payloads"
-# exhausted_cooldown = "6h"       # how long an out-of-credit key is skipped
-# tool_list_ttl = "10m"
+mode = "lazy"
+# skills_dir = "<directory of approved skills>"
 
 [gateway.upstreams.exa]
-keys = ["doppler:EXA_API_KEY", "doppler:EXA_API_KEY_2"]
-
-[gateway.upstreams.firecrawl]
-keys = ["doppler:FIRECRAWL_API_KEY"]
-
-# Hide tools agents should not have. `*` is a wildcard; `include` works the
-# same way and, when set, hides everything it does not match.
-[gateway.upstreams.tinyfish]
-keys = ["doppler:TINY_FISH_API_KEY"]
-exclude = ["top_up_wallet", "delete_*", "*_profile*"]
-
-# An upstream without a preset needs its connection details.
-[gateway.upstreams.internal]
-url = "https://mcp.example.internal/mcp"
-auth = "header"                   # "header", "query" or "none"
-auth_name = "Authorization"
-auth_prefix = "Bearer "
-keys = ["env:INTERNAL_MCP_KEY"]
+spec = "/etc/coldsearch/providers/exa/openapi.yaml"
+keys = ["doppler:EXA_API_KEY"]
+include = ["search"]
 ```
 
-Preset blocks need only `keys`. Any other name needs `url`, plus
-`kind = "openapi"` and `spec` (a URL or file path) for an API-document
-upstream. Key references use
-the same `doppler:` and `env:` forms as provider key pools
-(`docs/KEY_MANAGEMENT.md`). A gateway-only config needs no `[capabilities]`
-or `[providers]` sections.
+Set `COLDSEARCH_GATEWAY_TOKEN` in the service environment and start
+`coldsearch mcp --config /etc/coldsearch/config.toml --http --port 8787`.
+HTTP binds to `127.0.0.1` unless configured otherwise. Expose it through an
+authenticated internal HTTPS endpoint, or bind to the intended private
+interface with `--host`. Clients use the gateway URL and bearer token.
+`GET /healthz` answers without a token. Stdio remains available for local
+development.
 
-## What agents see
+A gateway-only config needs no `[capabilities]` or `[providers]` sections.
+See the [CLI configuration reference](../CONFIGURATION.md) for the existing
+standalone commands.
 
-Tool names are `<upstream>__<tool>`, for example `exa__search` or
-`firecrawl__crawlUrls`. For an `openapi` upstream the tool name is the
-operation's id, or the method and path when the id is missing or long
-(`parallel__post_v1_search`); body fields are top-level arguments. Descriptions
-and schemas are the provider's own. An operation the provider adds to its API
-document appears within an hour, an MCP tool within `tool_list_ttl`, with no
-ColdSearch change. A tool hidden by
-an upstream's `include` or `exclude` list is neither listed nor callable.
+## Tool discovery
 
-The gateway adds its own tools:
+Provider tools are named `<upstream>__<tool>`. A tool hidden by `include` or
+`exclude` is neither listed nor callable. In `all` mode, clients see the
+enabled tool definitions. In `lazy` mode, they can use `coldsearch_find_tools`,
+`coldsearch_describe_tool`, and `coldsearch_call_tool` to discover and call
+them on demand. Both modes also expose `coldsearch_status` and
+`coldsearch_read_skill`.
 
-| Tool | Purpose |
-|------|---------|
-| `coldsearch_status` | Upstreams, which key each is using, skipped keys, calls and cost per key for 24 hours and 7 days |
-| `coldsearch_read_skill` | Return one curated skill by name |
-| `coldsearch_find_tools`, `coldsearch_describe_tool`, `coldsearch_call_tool` | Lazy mode only |
+## Rollout criteria
 
-### `all` and `lazy`
-
-With the six verified upstreams, `all` mode lists 245 tools whose schemas total
-about 680 KB. That suits a client that defers tool schemas until needed. For a
-client that loads every schema into context, use `lazy`: it lists five gateway
-tools (under 2 KB), and the agent finds an upstream tool by keyword, reads its
-schema, then calls it by name. `--mode` overrides the config per process, so
-one config can serve both kinds of client.
+- Serve tool listings, skills, and sample calls for the initial provider
+  set from approved artifacts, with vendor-hosted MCP and remote schema
+  fetching disabled on the runtime path.
+- Change an upstream contract and skill in a test. Verify the update job
+  reports both changes while the deployed catalog and skills remain pinned.
+- Connect multiple harnesses to the same authenticated endpoint. Verify that
+  a provider call and its outcome can be traced through the gateway ledger.
+- Record the fate of each in-use legacy entry point and update the active
+  documentation before removing obsolete commands or components.
 
 ## Keys
 
@@ -121,9 +100,8 @@ first, and the agent gets one error naming the upstream if all fail.
 
 Out-of-credit is recognized from the providers' documented signals: HTTP 402,
 Tavily's 432, and their error codes. An `openapi` upstream returns a non-2xx
-response as an error that starts with the status code. For `mcp` upstreams it
-is also recognized in small JSON error objects returned as successful results,
-which is how Tavily's MCP server reports an exhausted plan. A rate-limit error
+response as an error that starts with the status code. MCP responses can
+also carry quota failures in a structured error object. A rate-limit error
 (429) is passed back to the agent and does not skip a key.
 
 A key reference is resolved again after the secret cache expires
@@ -132,6 +110,11 @@ If its value changed, the next call reconnects with the new value, so swapping
 a key in the secret store takes effect without restarting the gateway.
 
 ## Ledger
+
+Choose the ledger, key-state file, and payload directory with `ledger`,
+`state`, and `payload_dir` in `[gateway]`. Set `log_arguments = false` to
+omit arguments from ledger entries or `log_payloads = false` to stop saving
+request and response bodies.
 
 One JSON line per attempt, in a file created with mode 0600:
 

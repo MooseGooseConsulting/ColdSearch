@@ -1,5 +1,8 @@
 # Configuration Reference
 
+This page covers the existing CLI. See the [gateway guide](components/gateway.md)
+for the internal MCP deployment and its separate configuration.
+
 ColdSearch is configured via a TOML file at `~/.config/coldsearch/config.toml`.
 
 You can override the path with `--config`.
