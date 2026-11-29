@@ -1,9 +1,9 @@
 # MCP gateway
 
 `coldsearch mcp` is one MCP server that agents connect to in place of each
-search provider's own. It offers every operation of the providers' APIs as a
-tool and adds three things: it holds the keys, it records every call in full,
-and it hands agents the curated skills in `skills/`.
+search provider's own. It offers the providers' operations as tools, curated
+by default, and adds three things: it holds the keys, it records every call
+in full, and it hands agents the curated skills in `skills/`.
 
 Status: first version (2026-11-27). Verified live against Exa, Firecrawl,
 Parallel and Tavily through their API documents, and Bright Data and TinyFish
