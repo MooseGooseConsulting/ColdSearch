@@ -316,6 +316,33 @@ test("a code block made of many short backtick runs keeps its fence without spre
   assert.equal(longRun, "````````\na```````b\n````````", "a run of seven needs a fence of eight");
 });
 
+test("a page of 150,000 short blocks renders instead of overflowing the argument limit of push", async () => {
+  const BUDGET = 5000;
+  // 1.2 MB of `<p>x</p>` under one <div>: the blocks of that single child were
+  // spread into one `push`, past the engine's argument limit, and both the
+  // markdown and the plain text of the page were lost.
+  const body = `<div>${"<p>x</p>".repeat(150_000)}</div>`;
+  const page = readHtml(body, "https://example.com/");
+  const markdown = within(BUDGET, "150,000 blocks", () => page.markdown());
+  assert.equal(markdown.split("\n\n").length, 150_000, "every block is rendered");
+  assert.equal(page.text().split("\n\n").length, 150_000);
+
+  // The same page through the tool: clipped by max_chars, not reported as a failed fetch.
+  const site = await startSite({ "/blocks": `<html><body><div>${"<p>filler text</p>".repeat(150_000)}</div></body></html>` });
+  try {
+    const { core } = makeGateway({ site });
+    const result = await core.native.call("coldsearch_fetch", { url: site.url("/blocks"), max_chars: 1_000 }, ctx);
+    assert.equal(result.isError, undefined, "the page is read, not lost to a RangeError");
+    const fetched = meta(result);
+    assert.equal(fetched.truncated, true);
+    assert.ok(fetched.chars > 1_000_000, `the whole page is ${fetched.chars} chars`);
+    assert.equal(result.content[1].text.length, 1_000);
+    assert.match(result.content[1].text, /^filler text/);
+  } finally {
+    await site.close();
+  }
+});
+
 test("a page the gateway cannot read is flagged needs_fallback with the reason; a missing page is not", async () => {
   const shell = `<!doctype html><html><head><title>App</title></head><body><div id="root"></div><noscript>You need to enable JavaScript to run this app.</noscript><script src="/bundle.js"></script></body></html>`;
   const challenge = `<!doctype html><html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script><p>Checking your browser.</p></body></html>`;
@@ -802,6 +829,33 @@ test("robots.txt rules match a path's octets, however the rule or the URL spells
   assert.equal(rules.allowed(at("/~user/ok")), true, "the longer Allow wins");
   assert.equal(rules.allowed(at("/a%2Fb")), false);
   assert.equal(rules.allowed(at("/a/b")), true, "an escaped slash is not a path separator");
+});
+
+test("many agent declarations followed by many rules cost one rule per declaration, not their product", () => {
+  // The previous parser built one rule object per declaration×rule pair: 2,000
+  // `User-agent` lines and 2,000 rules (72 KB) meant 4,000,000 objects and
+  // ~343 MB of heap, nearly all of them in groups `allowed` can never read.
+  const at = (pathname) => new URL(`https://example.com${pathname}`);
+  const rules = Array.from({ length: 2000 }, (_, index) => `Disallow: /private-${index}\n`).join("");
+
+  const repeated = within(2000, "2,000 repeated agent lines", () => parseRobots("User-agent: coldsearch\n".repeat(2000) + rules, "coldsearch"));
+  assert.equal(repeated.allowed(at("/private-1999")), false, "the rules still apply");
+  assert.equal(repeated.allowed(at("/public")), true);
+
+  // 2,000 names this crawler is not are not kept either: with no group for it
+  // and none for `*`, everything is allowed, and the parse costs one rules
+  // array rather than one per name.
+  const others = Array.from({ length: 2000 }, (_, index) => `User-agent: bot${index}\n`).join("");
+  const heapBefore = process.memoryUsage().heapUsed;
+  const parsed = within(2000, "2,000 other agents", () => parseRobots(others + rules, "coldsearch"));
+  const keptMb = (process.memoryUsage().heapUsed - heapBefore) / 1048576;
+  assert.ok(keptMb < 64, `the parse kept ${keptMb.toFixed(0)} MB of groups this crawler never reads`);
+  assert.equal(parsed.allowed(at("/private-1999")), true);
+
+  // Filtering the groups must not change which group wins.
+  const mixed = parseRobots("User-agent: googlebot\nDisallow: /g\n\nUser-agent: *\nDisallow: /all\n", "coldsearch");
+  assert.equal(mixed.allowed(at("/all")), false, "a `*` group is read when no group names this crawler");
+  assert.equal(mixed.allowed(at("/g")), true, "another agent's group is not this crawler's");
 });
 
 test("text the site chose cannot stall the gateway: robots.txt, sitemaps and pages are read in time proportional to their size", () => {

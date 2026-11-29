@@ -248,7 +248,10 @@ class Renderer {
       else if (isElement(child) && !dropped(child)) {
         if (BLOCK.has(child.tagName)) {
           flush();
-          out.push(...this.block(child));
+          // Appended one at a time: a <div> of 150,000 <p> children makes more
+          // blocks than one `push(...blocks)` call takes arguments for, and the
+          // RangeError would lose the page.
+          for (const block of this.block(child)) out.push(block);
         } else {
           run += this.inline(child);
         }

@@ -57,9 +57,13 @@ export function redact(text: string, secrets: Iterable<string>): string {
         // A query credential reaches a provider in whichever form the URL
         // writer gave it: the raw value, encodeURIComponent/encodeURI output,
         // or URLSearchParams' form-encoded value, where a space is "+" and the
-        // escape set differs. Redact every one of them.
+        // escape set differs. A credential holding a quote, a backslash or a
+        // control character also reaches a JSON body in the escaped form
+        // JSON.stringify wrote, which is what the ledger's `args` string and
+        // the payload file hold. Redact every one of them.
         const formEncoded = new URLSearchParams([["v", secret]]).toString().slice(2);
-        return [secret, encodeURIComponent(secret), encodeURI(secret), formEncoded];
+        const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+        return [secret, encodeURIComponent(secret), encodeURI(secret), formEncoded, jsonEscaped];
       })
     ),
   ].sort((left, right) => right.length - left.length);

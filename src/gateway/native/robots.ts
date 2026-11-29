@@ -64,8 +64,17 @@ export function parseRobots(text: string, agent: string): RobotsRules {
   const token = agent.toLowerCase();
   const groups = new Map<string, Rule[]>();
   const sitemaps: string[] = [];
-  let current: string[] = [];
+  let current = new Set<string>();
   let inAgentLines = false;
+  /**
+   * The only groups `allowed` can ever read are this crawler's and `*`'s.
+   * Keeping every other group's rules is work whose result is never looked at,
+   * and a group lists its agents by name: thousands of `User-agent` lines
+   * followed by thousands of rules would cost one rule object per
+   * declaration×rule pair (2,000 × 2,000 was 343 MB of heap from a 72 KB file).
+   * Only the names that can be used are kept, once each, so the rules cost one
+   * object per rule line.
+   */
 
   for (const rawLine of text.split(/\r?\n|\r/)) {
     // A comment runs from "#" to the end of the line.
@@ -80,10 +89,11 @@ export function parseRobots(text: string, agent: string): RobotsRules {
       if (value) sitemaps.push(value);
     } else if (field === "user-agent") {
       // Consecutive User-agent lines share one group; one after rules starts the next.
-      if (!inAgentLines) current = [];
+      if (!inAgentLines) current = new Set();
       inAgentLines = true;
       const name = value.toLowerCase().split("/")[0];
-      current.push(name);
+      if (name !== token && name !== "*") continue;
+      current.add(name);
       if (!groups.has(name)) groups.set(name, []);
     } else if (field === "allow" || field === "disallow") {
       inAgentLines = false;

@@ -393,7 +393,7 @@ ledger whose mode is wider is tightened to 0600 on the next write:
 
 `key` is the reference, never the value, and every resolved key value is
 replaced with `[redacted]` in `args` and `error`, whatever its length and in
-the raw and URL-encoded forms a request can carry. A key short enough to
+the raw, URL-encoded and JSON-escaped forms a request and an entry can carry. A key short enough to
 occur inside ordinary words is redacted there too, so unrelated text can come
 back as `[redacted]`; the set holds this gateway's configured keys, so the
 cost is bounded by them. `error_class` is `quota`, `auth` or

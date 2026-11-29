@@ -195,6 +195,54 @@ test("redaction removes a secret in every form a URL can carry it", () => {
   assert.equal(redacted, "a=[redacted] b=[redacted]");
 });
 
+test("a key containing a quote and a backslash is redacted in the JSON-escaped form the ledger and payload file hold", async () => {
+  // A quote and a backslash are exactly what JSON.stringify escapes before redact() runs.
+  const KEY = 'sk-"q"\\b-9f3a';
+  const escaped = JSON.stringify(KEY).slice(1, -1);
+  assert.notEqual(escaped, KEY, "the escaped form differs from the raw one");
+  const body = JSON.stringify({ echo: KEY });
+  assert.equal(body.includes(KEY), false, "a JSON body does not carry the raw value");
+  assert.equal(body.includes(escaped), true, "it carries the escaped form");
+  assert.equal(redact(body, [KEY]).includes(escaped), false, "the escaped form is what a JSON body holds");
+
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const { connector } = fakeUpstreams({
+    exa: {
+      tools: [tool("web_search_exa")],
+      call: async () => ok({ echo: KEY, url: `https://api.example/v1?key=${encodeURIComponent(KEY)}` }),
+    },
+  });
+  const core = new GatewayCore(makeConfig(dir, { exa: { keys: ["env:JSON"] } }), { connector, resolveKey: async () => KEY });
+  const result = await core.callTool("exa__web_search_exa", { query: "x", key: KEY }, ctx);
+  assert.equal(result.isError, undefined);
+
+  const [entry] = readLedger(dir);
+  const ledgerText = readFileSync(path.join(dir, "ledger.jsonl"), "utf8");
+  const payloadText = readFileSync(path.join(dir, "gateway-payloads", entry.payload), "utf8");
+  for (const written of [ledgerText, payloadText]) {
+    assert.equal(written.includes(KEY), false, "the raw value is not on disk");
+    assert.equal(written.includes(escaped), false, "nor the escaped form JSON.stringify wrote");
+    assert.equal(written.includes(encodeURIComponent(KEY)), false, "nor its URL-encoded form");
+  }
+  assert.match(entry.args, /\[redacted\]/);
+
+  // The error text the gateway builds is redacted in the escaped form too.
+  const throwing = new GatewayCore(makeConfig(mkdtempSync(path.join(tmpdir(), "cs-gw-")), { exa: { keys: ["env:JSON"] } }), {
+    connector: (await fakeUpstreams({
+      exa: {
+        tools: [tool("web_search_exa")],
+        call: async () => {
+          throw new Error(`upstream rejected ${JSON.stringify(KEY)}`);
+        },
+      },
+    })).connector,
+    resolveKey: async () => KEY,
+  });
+  const failed = await throwing.callTool("exa__web_search_exa", {}, ctx);
+  assert.equal(failed.isError, true);
+  assert.equal(failed.content[0].text.includes(escaped), false, "the escaped form is not in the agent's error text");
+});
+
 test("a configured key shorter than six characters is redacted too, at the cost of redacting its text in other words", async () => {
   // Before the length floor was removed, this three-character key stayed in
   // the ledger, the payload file, and the agent's copy of an upstream answer.
