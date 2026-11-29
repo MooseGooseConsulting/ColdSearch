@@ -64,12 +64,19 @@ is enough for these commands.
 | Provider | Request | Remaining | Limit | Period end |
 |----------|---------|-----------|-------|------------|
 | `firecrawl` | `GET /v2/team/credit-usage` | `data.remainingCredits` | `data.planCredits` | `data.billingPeriodEnd` |
-| `tavily` | `GET /usage` | `account.plan_limit - account.plan_usage` | `account.plan_limit` | not reported |
+| `tavily` | `GET /usage` | the smaller of `account.plan_limit - account.plan_usage` and `key.limit - key.usage`, when `key.limit` is a number | `account.plan_limit` | not reported |
 | `serper` | `GET /account` (unconfirmed, see below) | `balance` | not reported | not reported |
 | `exa`, `parallel` | none: no balance endpoint for an ordinary key | unknown | | |
 
 Firecrawl's `planCredits` leaves out coupon and pay-as-you-go credits, so
 remaining can be higher than the limit.
+
+Tavily reports the plan balance and, per key, a usage count with an optional
+limit (`null` when the key is unlimited). Tavily refuses requests at a key's
+own limit even while the plan has credits left, so `remaining` is the smaller
+of the two allowances: a key whose own limit is reached reads as zero with
+credits still on the plan. `limit` stays the plan size. An unlimited key reads
+from the plan alone, as before.
 
 The Firecrawl and Tavily rows follow the vendors' reference documentation. The
 Serper row does not: Serper publishes no reference outside its login-gated
@@ -88,16 +95,22 @@ the slot itself (`doppler:EXA_API_KEY`) are shown on their own line, because
 the slot may have pointed at different accounts over that time.
 
 Set `[keys] ledger` to the same file the gateway writes (`[gateway] ledger`).
-When there is no file at that path, or it cannot be read, status says so on a
-`ledger not read:` line and shows no ledger figures. `$0.00 over 0 calls`
-therefore always means a ledger that was read and holds no entry for that key.
-`keys rotate` does not read the ledger.
+When there is no file at that path, it cannot be read, or it holds text but no
+entry that can be read, status says so on a `ledger not read:` line and shows
+no ledger figures. `$0.00 over 0 calls` therefore always means a ledger that
+was read and holds no entry for that key. `keys rotate` does not read the
+ledger.
 
-### One account behind two keys
+### One key per row
 
-Two Firecrawl keys issued by one team draw on one allowance. They report the
-same billing period start, end and plan size; pool keys that do are shown as
-one account with both names, and a policy treats them as one choice.
+Each pool key is its own row and its own choice for a policy. Neither usage
+endpoint identifies the account or team behind a key: Firecrawl reports a plan
+size and billing dates but no team ID, and Tavily reports plan and key usage
+but no account ID. Two keys from one team can therefore report the same plan
+and billing period without proving they draw on one allowance, so their
+readings are never merged: a zeroed key cannot hide a funded one behind it.
+The cost is that two keys of one account are two choices; rotating between
+them spends the same allowance and gains nothing, but it loses nothing either.
 
 ## `coldsearch keys status`
 
@@ -107,10 +120,11 @@ coldsearch keys status [--provider NAME] [--json] [-c CONFIG]
 
 ```
 firecrawl: FIRECRAWL_API_KEY -> FIRECRAWL_API_KEY_4   policy soonest-reset, floor 50
-     KEYS                                      REMAINING  LIMIT  PERIOD ENDS  NOTE
-     FIRECRAWL_API_KEY_1, FIRECRAWL_API_KEY_2       1200   1500  2026-12-10   one account
-     FIRECRAWL_API_KEY_3                             940   1000  2026-12-18
-  *  FIRECRAWL_API_KEY_4                              12   1000  2026-12-05   at or below the floor
+     KEYS                 REMAINING  LIMIT  PERIOD ENDS  NOTE
+     FIRECRAWL_API_KEY_1       1200   1500  2026-12-10
+     FIRECRAWL_API_KEY_2       1200   1500  2026-12-10
+     FIRECRAWL_API_KEY_3        940   1000  2026-12-18
+  *  FIRECRAWL_API_KEY_4         12   1000  2026-12-05   at or below the floor
 ```
 
 `*` marks the account the slot points at. `?` means the allowance could not be
@@ -127,8 +141,8 @@ that does not apply is `null`.
 | `points_at` | string or null | Pool secret the slot references; set only for `pool-reference` |
 | `slot_note` | string or null | What the slot holds instead, or why it could not be read |
 | `slot_ledger_usd`, `slot_ledger_calls` | number or null | Ledger spend made with the slot's own reference |
-| `ledger_note` | string or null | Why the ledger figures are null although `[keys] ledger` is set: no file at that path, or it could not be read. Null when the ledger was read or not looked up |
-| `accounts[].keys` | string[] | Pool secrets that draw on this account, in pool order |
+| `ledger_note` | string or null | Why the ledger figures are null although `[keys] ledger` is set: no file at that path, it could not be read, or it holds no entry that could be read. Null when the ledger was read or not looked up |
+| `accounts[].keys` | string[] | The pool secret for this row. One entry per row: readings are never merged across keys |
 | `accounts[].in_slot` | boolean | The slot references one of `keys` |
 | `accounts[].remaining`, `limit` | number or null | As the provider reports them |
 | `accounts[].unit` | string or null | `credits` |
@@ -171,20 +185,26 @@ Use `in-order` for `exa` and `parallel`. Their allowance is always unknown, so
 `soonest-reset` can never choose, and `in-order` always chooses the first pool
 key; move on with `--to` when that account runs out.
 
-When the policy chooses an account the slot already uses, through any of that
-account's keys, the slot is left as it is.
+When the policy chooses a key the slot already references, the slot is left
+as it is.
 
 What rotate will not do:
 
 | Situation | Result |
 |-----------|--------|
-| The slot already points at the target | Says so, writes nothing, exit 0 |
+| The slot already points at the target, and the target resolves to a credential | Says so, writes nothing, exit 0 |
 | `--dry-run` | Prints `would be:` in place of `now:`, writes nothing, exit 0 |
 | Every account is at or below the floor | Writes nothing, exit 1 |
 | No account is known to be above the floor because some could not be read | Writes nothing, exit 1, and names `--to`. Both policies, except `in-order` for `exa` and `parallel` |
 | The slot cannot be read | Writes nothing, exit 1 |
-| The slot holds a key of its own that no pool secret also holds | Writes nothing, exit 1. A reference written over it would lose that key; store it under a pool name first |
+| The slot holds a key of its own that no pool secret stores itself | Writes nothing, exit 1. A pool secret that references the slot follows it after the write, so it is not a copy; store the key under a pool name first |
 | The target secret is missing or empty | Error before any write. A slot pointing at a missing secret hands consumers the literal text `${NAME}` |
+| The target resolves to text holding an unresolved `${...}` reference | Writes nothing, exit 1. Doppler can return the reference text when its destination was deleted; consumers would receive that text instead of a key |
+| The target is a reference back to the slot (`KEY_1` = `${SLOT}`) | Writes nothing, exit 1. Pointing the slot at it would make the slot refer to itself |
+
+Rotate reads the target's stored text and resolved value before it reports
+`unchanged`, reports a dry run, or writes, so a slot already pointing at a
+broken target is reported rather than confirmed.
 
 After a write, rotate reads the slot back. It must store the reference and
 resolve to the target's value, or the command fails and names the slot to
@@ -209,8 +229,15 @@ whatever scheduler you already have.
 
 - A key that leaves the slot is not revoked. A process that already read it
   keeps using it until restarted, so set `floor` high enough to cover that
-  spend. The gateway reads a `doppler:` reference again after its secret cache
-  expires (5 minutes by default), so it follows a rotation without a restart.
+  spend. The gateway re-resolves a `doppler:` reference after its secret cache
+  expires (5 minutes by default) and reconnects when the value changed, so a
+  rotation reaches it without a restart — once that reference is tried. The
+  gateway's `keys` list is a drain order: if the slot's reference was marked
+  skipped for an out-of-credit or rejected credential and another listed key is
+  usable, that key is tried first and the slot's reference is reached only when
+  every usable key fails, until the mark expires (`exhausted_cooldown`, 6 hours
+  by default). A one-reference list (`keys = ["doppler:EXA_API_KEY"]`) has no
+  other key to try, so it picks the rotation up once the cache expires.
 - Tavily and Serper report no period end, so `soonest-reset` falls back to
   most remaining for them.
 - An agent connected to a provider through an OAuth connector does not read

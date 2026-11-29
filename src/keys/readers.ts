@@ -10,12 +10,6 @@ export interface AllowanceReading {
   unit: "credits";
   /** When the current allowance lapses (ISO 8601), when the provider says. */
   period_end?: string;
-  /**
-   * Text that is the same for every key of one account and differs between
-   * accounts, when the response carries such proof. Two pool keys with equal
-   * values are one allowance, not two.
-   */
-  account?: string;
 }
 
 /** The allowance could not be read; `unknown` says why, in words safe to print. */
@@ -86,8 +80,10 @@ function isReason(body: unknown): body is AllowanceUnknown {
 
 /**
  * Firecrawl: `GET /v2/team/credit-usage`. `planCredits` excludes coupon and
- * pay-as-you-go credits, so `remaining` can exceed `limit`. Keys of one team
- * report the same billing period and plan, which is the account proof.
+ * pay-as-you-go credits, so `remaining` can exceed `limit`. The response
+ * names the authenticated team's plan and billing period but carries no team
+ * identity, so two keys reporting the same schedule are not proof of one
+ * allowance and are never merged.
  */
 async function readFirecrawl(key: string, baseUrl: string): Promise<Allowance> {
   const body = await getJson(`${baseUrl}/v2/team/credit-usage`, { Authorization: `Bearer ${key}` }, key);
@@ -96,18 +92,17 @@ async function readFirecrawl(key: string, baseUrl: string): Promise<Allowance> {
   const remaining = num(field(data, "remainingCredits"));
   if (remaining === undefined) return { unknown: "usage response has no data.remainingCredits" };
   const limit = num(field(data, "planCredits")) ?? null;
-  const periodStart = str(field(data, "billingPeriodStart"));
   const periodEnd = str(field(data, "billingPeriodEnd"));
-  return {
-    remaining,
-    limit,
-    unit: "credits",
-    period_end: periodEnd,
-    account: periodStart ? `${periodStart}|${periodEnd ?? ""}|${limit ?? ""}` : undefined,
-  };
+  return { remaining, limit, unit: "credits", period_end: periodEnd };
 }
 
-/** Tavily: `GET /usage`. The response carries no period dates. */
+/**
+ * Tavily: `GET /usage`. The response carries no period dates. It reports the
+ * account plan's balance and, per key, a usage count and an optional limit
+ * (`null` when the key is unlimited). Tavily refuses requests at a key's own
+ * limit even while the plan has credits left, so when the key reports a
+ * finite limit the smaller of the two allowances is what a policy can use.
+ */
 async function readTavily(key: string, baseUrl: string): Promise<Allowance> {
   const body = await getJson(`${baseUrl}/usage`, { Authorization: `Bearer ${key}` }, key);
   if (isReason(body)) return body;
@@ -117,7 +112,12 @@ async function readTavily(key: string, baseUrl: string): Promise<Allowance> {
   if (limit === undefined || usage === undefined) {
     return { unknown: "usage response has no account.plan_limit and account.plan_usage" };
   }
-  return { remaining: limit - usage, limit, unit: "credits" };
+  const keyLimit = num(field(field(body, "key"), "limit"));
+  const keyUsage = num(field(field(body, "key"), "usage"));
+  const planRemaining = limit - usage;
+  const keyRemaining = keyLimit !== undefined && keyUsage !== undefined ? keyLimit - keyUsage : undefined;
+  const remaining = keyRemaining !== undefined && keyRemaining < planRemaining ? keyRemaining : planRemaining;
+  return { remaining, limit, unit: "credits" };
 }
 
 /**

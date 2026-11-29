@@ -11,6 +11,16 @@ import {
   type SlotReading,
 } from "./status.js";
 
+/** Reference text. A credential never contains it; a value that does has not been resolved. */
+const REFERENCE_TEXT = /\$\{[^}]{1,200}\}/;
+
+/** Why a target's resolved value cannot be a credential; null when it can. */
+function targetProblem(target: string, value: string): string | null {
+  if (!value.trim()) return `${target} resolves to an empty value`;
+  const reference = value.match(REFERENCE_TEXT)?.[0];
+  return reference ? `${target} resolves to ${reference}, an unresolved reference` : null;
+}
+
 /** The pool member a policy settled on, or why it settled on none. */
 export type RotationChoice = { target: string; why: string } | { target: null; why: string };
 
@@ -121,12 +131,15 @@ export interface RotationResult {
 /**
  * Point a provider's slot at a pool member by writing `${TARGET}` to it.
  *
- * Nothing is written when the slot already references the target, when no
- * account qualifies, when the slot cannot be read, or when the slot holds a
- * value of its own that is not also stored under a pool name (writing a
- * reference over it would lose that key). The target is resolved before the
- * write, and afterwards the slot must store the reference and resolve to the
- * target's value; otherwise this throws, naming the slot to check.
+ * Nothing is written when no account qualifies, when the slot cannot be read,
+ * when the target is not a credential (it resolves to an empty value, to
+ * unresolved reference text, or to a reference back to the slot), or when the
+ * slot holds a value of its own that no pool secret stores itself (writing a
+ * reference over it would lose that key). The target is read before
+ * `unchanged`, `dry-run` and the write, so a slot already pointing at broken
+ * reference text is reported rather than confirmed. Afterwards the slot must
+ * store the reference and resolve to the target's value; otherwise this
+ * throws, naming the slot to check.
  */
 export async function rotateSlot(
   config: KeyProviderConfig,
@@ -174,7 +187,6 @@ export async function rotateSlot(
   if (slot.state === "unreadable") {
     return result("refused", `the slot could not be read, so it was left alone: ${slot.note}`, was);
   }
-  if (slot.pointsAt === target) return result("unchanged", `${config.slot} already points at ${target} (${choice.why})`, was);
 
   const resolve = async (name: string): Promise<string> => {
     const known = values.get(name) ?? (await store.get(name));
@@ -182,14 +194,44 @@ export async function rotateSlot(
     return known;
   };
 
+  // Read the target before `unchanged`, `dry-run` or a write. A slot already
+  // pointing at reference text that resolves to nothing is still broken, and
+  // the text must not be written over a working slot either.
+  const targetRaw = await store.getRaw(target);
+  if (referencedSecret(targetRaw) === config.slot) {
+    return result(
+      "refused",
+      `${target} is a reference back to ${config.slot}; pointing the slot at it would make the slot refer to itself`,
+      was
+    );
+  }
+  const targetValue =
+    values.get(target) ?? (REFERENCE_TEXT.test(targetRaw) ? await resolve(target) : targetRaw);
+  values.set(target, targetValue);
+  const problem = targetProblem(target, targetValue);
+  if (problem) return result("refused", `${problem}, so nothing changed`, was);
+
+  if (slot.pointsAt === target) return result("unchanged", `${config.slot} already points at ${target} (${choice.why})`, was);
+
   if (slot.state === "own-value") {
-    // The slot's value is a key. Overwrite it only when a pool secret holds the same key.
-    const held = await store.get(config.slot);
+    // The slot's value is a key. Overwrite it only when a pool secret stores
+    // that same text itself. A pool secret that references the slot resolves
+    // to the same key now but follows the slot after the write, so it is not a
+    // copy of the key that is about to be replaced.
+    const held = slot.ownValue ?? (await store.get(config.slot));
     values.set(config.slot, held);
     let twin: string | undefined;
     for (const name of config.pool) {
-      const value = await resolve(name).catch(() => undefined);
-      if (value === held) {
+      let raw: string | undefined;
+      try {
+        raw = await store.getRaw(name);
+      } catch {
+        raw = undefined;
+      }
+      if (raw === undefined) continue;
+      // A literal value read on the way is a credential too; keep it for redaction.
+      if (!REFERENCE_TEXT.test(raw)) values.set(name, raw);
+      if (raw === held) {
         twin = name;
         break;
       }
@@ -197,7 +239,7 @@ export async function rotateSlot(
     if (!twin) {
       return result(
         "refused",
-        `${config.slot} holds its own value and no pool secret holds the same one, so writing a reference over it would lose that key. ` +
+        `${config.slot} holds its own value and no pool secret stores that same value itself, so writing a reference over it would lose that key. ` +
           `Store it under a pool name first, then rotate`,
         was
       );
@@ -205,7 +247,6 @@ export async function rotateSlot(
     was = `its own value, the same as ${twin}`;
   }
 
-  const targetValue = await resolve(target);
   if (options.dryRun) return result("dry-run", choice.why, was);
 
   await store.set(config.slot, referenceTo(target));

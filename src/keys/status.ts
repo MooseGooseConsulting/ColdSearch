@@ -15,9 +15,12 @@ import { hasBalanceEndpoint, isUnknown, noEndpointReason, readAllowance, type Al
  */
 export type SlotState = "pool-reference" | "other-reference" | "own-value" | "unreadable";
 
-/** One allowance: the pool keys that draw on it and what the provider says is left. */
+/** One allowance: the pool key it belongs to and what the provider says is left. */
 export interface AccountStatus {
-  /** Pool secret names that draw on this account, in pool order. */
+  /**
+   * The pool secret for this row. Readings are never merged across keys: no
+   * usage response identifies the account behind a key.
+   */
   keys: string[];
   /** True when the slot references one of `keys`. */
   in_slot: boolean;
@@ -53,8 +56,9 @@ export interface ProviderKeyStatus {
   slot_ledger_calls: number | null;
   /**
    * Why the ledger figures are null although a ledger was asked for: the file
-   * is missing or could not be read. Null when it was read or not looked up.
-   * Without this a ledger that is not there would read as no spend.
+   * is missing, could not be read, or holds no entry that could be read. Null
+   * when it was read or not looked up. Without this a ledger that is not there
+   * would read as no spend.
    */
   ledger_note: string | null;
 }
@@ -123,14 +127,18 @@ const LEDGER_CHUNK_BYTES = 64 * 1024;
  * Never throws. A ledger that is missing or cannot be read is returned as
  * `{ unread }` with the reason, because for the providers this serves the
  * ledger is the only figure shown and "no file" must not read as "no spend".
- * The file is read in fixed-size chunks, so memory stays flat however large
- * an append-only ledger has grown; lines that are not ledger entries are
- * skipped.
+ * A file that holds text but no line that parses as a ledger entry is also
+ * `{ unread }`: it cannot answer "nothing was spent" either. The file is read
+ * in fixed-size chunks, so memory stays flat however large an append-only
+ * ledger has grown; lines that are not ledger entries are skipped.
  */
 export async function ledgerSpend(ledgerPath: string): Promise<LedgerReading> {
   const totals = new Map<string, Spend>();
+  let sawText = false;
+  let entries = 0;
   const count = (line: string): void => {
     if (!line) return;
+    sawText = true;
     let entry: Partial<LedgerEntry> | null;
     try {
       entry = JSON.parse(line) as Partial<LedgerEntry> | null;
@@ -138,6 +146,7 @@ export async function ledgerSpend(ledgerPath: string): Promise<LedgerReading> {
       return;
     }
     if (!entry || typeof entry !== "object" || typeof entry.key !== "string") return;
+    entries += 1;
     const name = entry.key.replace(/^(doppler|env):/, "");
     const total = totals.get(name) ?? { usd: 0, calls: 0 };
     const usd = entry.cost?.usd;
@@ -172,6 +181,8 @@ export async function ledgerSpend(ledgerPath: string): Promise<LedgerReading> {
           : `the ledger at ${ledgerPath} could not be read (${err.code ?? err.message})`,
     };
   }
+  if (!sawText) return { totals };
+  if (entries === 0) return { unread: `the ledger at ${ledgerPath} holds no entry that could be read` };
   return { totals };
 }
 
@@ -214,30 +225,25 @@ export async function gatherProviderStatus(
   const spend = ledgerReading && "totals" in ledgerReading ? ledgerReading.totals : undefined;
   const ledgerNote = ledgerReading && "unread" in ledgerReading ? ledgerReading.unread : null;
 
-  // Keys whose readings prove one account share a row; everything else stands alone.
-  const groups = new Map<string, { keys: string[]; reading: Allowance }>();
-  config.pool.forEach((name, index) => {
+  // Each pool key is its own row. No usage response names the account or team
+  // behind a key, so two keys reporting the same plan and billing dates are
+  // not proof of one allowance; merging them could hide a funded key behind a
+  // zeroed one.
+  const accounts = config.pool.map((key, index): AccountStatus => {
     const reading = readings[index];
-    const proof = !isUnknown(reading) && reading.account ? `account:${reading.account}` : `key:${name}`;
-    const group = groups.get(proof);
-    if (group) group.keys.push(name);
-    else groups.set(proof, { keys: [name], reading });
-  });
-
-  const accounts = [...groups.values()].map(({ keys, reading }): AccountStatus => {
-    const recorded = spend ? keys.map((key) => spend.get(key) ?? { usd: 0, calls: 0 }) : undefined;
+    const recorded = spend ? spend.get(key) ?? { usd: 0, calls: 0 } : undefined;
     const known = isUnknown(reading) ? undefined : reading;
     return {
-      keys,
-      in_slot: slot.pointsAt !== null && keys.includes(slot.pointsAt),
+      keys: [key],
+      in_slot: slot.pointsAt === key,
       remaining: known?.remaining ?? null,
       limit: known?.limit ?? null,
       unit: known?.unit ?? null,
       period_end: known?.period_end ?? null,
       spent: known ? known.remaining <= config.floor : null,
       unknown: isUnknown(reading) ? reading.unknown : null,
-      ledger_usd: recorded ? recorded.reduce((sum, item) => sum + item.usd, 0) : null,
-      ledger_calls: recorded ? recorded.reduce((sum, item) => sum + item.calls, 0) : null,
+      ledger_usd: recorded ? recorded.usd : null,
+      ledger_calls: recorded ? recorded.calls : null,
     };
   });
 
@@ -295,7 +301,6 @@ function accountNote(account: AccountStatus): string {
   const notes: string[] = [];
   if (account.unknown) notes.push(account.unknown);
   if (account.spent) notes.push("at or below the floor");
-  if (account.keys.length > 1) notes.push("one account");
   if (account.ledger_calls !== null && account.ledger_usd !== null) {
     notes.push(`ledger: ${spendText(account.ledger_usd, account.ledger_calls)}`);
   }

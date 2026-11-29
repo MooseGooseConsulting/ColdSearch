@@ -8,6 +8,7 @@ import path from "node:path";
 import {
   chooseRotationTarget,
   collectKeyStatus,
+  formatKeyStatus,
   ledgerSpend,
   readAllowance,
   referencedSecret,
@@ -29,12 +30,21 @@ const KEYS = {
 };
 const KEY_VALUES = Object.values(KEYS);
 
-/** Firecrawl usage bodies by key. Keys 1 and 2 are one team: same period and plan. */
+/**
+ * Firecrawl usage bodies by key. Keys 1 and 2 report the same plan size and
+ * billing period, but that is a schedule, not proof they draw on one team.
+ */
 const FIRECRAWL = {
   [KEYS.FIRECRAWL_API_KEY_1]: { remainingCredits: 1200, planCredits: 1500, billingPeriodStart: "2026-11-10T08:15:42.123Z", billingPeriodEnd: "2026-12-10T08:15:42.123Z" },
   [KEYS.FIRECRAWL_API_KEY_2]: { remainingCredits: 1200, planCredits: 1500, billingPeriodStart: "2026-11-10T08:15:42.123Z", billingPeriodEnd: "2026-12-10T08:15:42.123Z" },
   [KEYS.FIRECRAWL_API_KEY_3]: { remainingCredits: 940, planCredits: 1000, billingPeriodStart: "2026-11-18T10:01:07.456Z", billingPeriodEnd: "2026-12-18T10:01:07.456Z" },
   [KEYS.FIRECRAWL_API_KEY_4]: { remainingCredits: 60, planCredits: 1000, billingPeriodStart: "2026-11-05T19:30:00.789Z", billingPeriodEnd: "2026-12-05T19:30:00.789Z" },
+};
+
+/** Tavily usage bodies by key. The first reports a 1,000-credit plan and no key limit. */
+const TAVILY = {
+  [KEYS.TAVILY_API_KEY_1]: { key: { usage: 5, limit: null }, account: { current_plan: "Researcher", plan_usage: 720, plan_limit: 1000 } },
+  [KEYS.TAVILY_API_KEY_2]: { key: { usage: 5 }, account: { current_plan: "Researcher" } },
 };
 
 /** Temp directories made by this file, removed when the test process exits. */
@@ -50,13 +60,15 @@ function tempDir(prefix) {
 
 /**
  * A stand-in for the providers' usage endpoints, one path prefix per provider.
- * `overrides` replaces the firecrawl bodies; a number in place of a body is
- * answered as that HTTP status. The returned `firecrawl` map can be changed
- * between requests. Every request is recorded.
+ * `overrides` replaces the firecrawl bodies and `tavilyOverrides` the Tavily
+ * bodies; a number in place of a body is answered as that HTTP status. The
+ * returned `firecrawl` map can be changed between requests. Every request is
+ * recorded.
  */
-async function usageServer(overrides = {}) {
+async function usageServer(overrides = {}, tavilyOverrides = {}) {
   const requests = [];
   const firecrawl = { ...FIRECRAWL, ...overrides };
+  const tavily = { ...TAVILY, ...tavilyOverrides };
   const server = createServer((req, res) => {
     requests.push({ url: req.url, headers: req.headers });
     const bearer = req.headers.authorization?.replace(/^Bearer /, "");
@@ -69,9 +81,9 @@ async function usageServer(overrides = {}) {
       return firecrawl[bearer] ? send(200, { success: true, data: firecrawl[bearer] }) : send(401, { success: false, error: `Unauthorized: ${bearer}` });
     }
     if (req.url === "/tavily/usage") {
-      if (bearer === KEYS.TAVILY_API_KEY_1) return send(200, { key: { usage: 5 }, account: { current_plan: "Researcher", plan_usage: 720, plan_limit: 1000 } });
-      if (bearer === KEYS.TAVILY_API_KEY_2) return send(200, { key: { usage: 5 }, account: { current_plan: "Researcher" } });
-      return send(401, { detail: "Unauthorized" });
+      const body = tavily[bearer];
+      if (typeof body === "number") return send(body, { detail: "error" });
+      return body ? send(200, body) : send(401, { detail: "Unauthorized" });
     }
     if (req.url === "/serper/account") {
       return req.headers["x-api-key"] === KEYS.SERPER_API_KEY_1 ? send(200, { balance: 2420, rateLimit: 50 }) : send(403, {});
@@ -253,7 +265,6 @@ test("each reader turns its provider's usage response into remaining, limit and 
       limit: 1000,
       unit: "credits",
       period_end: "2026-12-18T10:01:07.456Z",
-      account: "2026-11-18T10:01:07.456Z|2026-12-18T10:01:07.456Z|1000",
     });
     // Tavily reports usage and limit; what is left is the difference.
     assert.deepEqual(await readAllowance("tavily", KEYS.TAVILY_API_KEY_1, `${server.url}/tavily`), { remaining: 280, limit: 1000, unit: "credits" });
@@ -310,7 +321,7 @@ test("only a single same-config reference counts as pointing at a secret", () =>
   assert.equal(referencedSecret(KEYS.FIRECRAWL_API_KEY_3), undefined);
 });
 
-test("keys status: two keys of one team are one account, the slot's target is marked, and no key value is printed", async () => {
+test("keys status: keys reporting the same plan stay separate rows, the slot's target is marked, and no key value is printed", async () => {
   const server = await usageServer();
   const box = sandbox(firecrawlSecrets("FIRECRAWL_API_KEY_2"), firecrawlToml(server.url));
   try {
@@ -323,7 +334,8 @@ test("keys status: two keys of one team are one account, the slot's target is ma
       { provider: "firecrawl", slot: "FIRECRAWL_API_KEY", slot_state: "pool-reference", points_at: "FIRECRAWL_API_KEY_2", policy: "soonest-reset", floor: 100 }
     );
     assert.deepEqual(provider.accounts, [
-      { keys: ["FIRECRAWL_API_KEY_1", "FIRECRAWL_API_KEY_2"], in_slot: true, remaining: 1200, limit: 1500, unit: "credits", period_end: "2026-12-10T08:15:42.123Z", spent: false, unknown: null, ledger_usd: null, ledger_calls: null },
+      { keys: ["FIRECRAWL_API_KEY_1"], in_slot: false, remaining: 1200, limit: 1500, unit: "credits", period_end: "2026-12-10T08:15:42.123Z", spent: false, unknown: null, ledger_usd: null, ledger_calls: null },
+      { keys: ["FIRECRAWL_API_KEY_2"], in_slot: true, remaining: 1200, limit: 1500, unit: "credits", period_end: "2026-12-10T08:15:42.123Z", spent: false, unknown: null, ledger_usd: null, ledger_calls: null },
       { keys: ["FIRECRAWL_API_KEY_3"], in_slot: false, remaining: 940, limit: 1000, unit: "credits", period_end: "2026-12-18T10:01:07.456Z", spent: false, unknown: null, ledger_usd: null, ledger_calls: null },
       { keys: ["FIRECRAWL_API_KEY_4"], in_slot: false, remaining: 60, limit: 1000, unit: "credits", period_end: "2026-12-05T19:30:00.789Z", spent: true, unknown: null, ledger_usd: null, ledger_calls: null },
     ]);
@@ -331,7 +343,8 @@ test("keys status: two keys of one team are one account, the slot's target is ma
     const table = await box.run(["status", "--provider", "firecrawl"]);
     assert.equal(table.code, 0, table.stderr);
     assert.match(table.stdout, /firecrawl: FIRECRAWL_API_KEY -> FIRECRAWL_API_KEY_2 {3}policy soonest-reset, floor 100/);
-    assert.match(table.stdout, /\* +FIRECRAWL_API_KEY_1, FIRECRAWL_API_KEY_2 +1200 +1500 +2026-12-10 +one account/);
+    assert.match(table.stdout, /\* +FIRECRAWL_API_KEY_2 +1200 +1500 +2026-12-10$/m);
+    assert.match(table.stdout, /\n {5}FIRECRAWL_API_KEY_1 +1200 +1500 +2026-12-10$/m);
     assert.match(table.stdout, /\n {5}FIRECRAWL_API_KEY_4 +60 +1000 +2026-12-05 +at or below the floor/);
 
     const missing = await box.run(["status", "--provider", "tavily"]);
@@ -361,9 +374,11 @@ test("keys status reports what it could not read in place: a rejected key, a mis
     assert.equal(provider.slot_state, "own-value");
     assert.equal(provider.points_at, null);
     assert.match(provider.slot_note, /holds its own value/);
-    assert.match(provider.accounts[1].unknown, /key rejected by the usage endpoint \(HTTP 401\)/);
-    assert.match(provider.accounts[2].unknown, /Could not read FIRECRAWL_API_KEY_4 in Doppler example-project\/prd: Doppler Error: Could not find requested secret/);
-    assert.equal(provider.accounts[2].remaining, null);
+    const byKey = (name) => provider.accounts.find((account) => account.keys.includes(name));
+    assert.match(byKey("FIRECRAWL_API_KEY_1").unknown, /key rejected by the usage endpoint \(HTTP 401\)/);
+    assert.match(byKey("FIRECRAWL_API_KEY_3").unknown, /key rejected by the usage endpoint \(HTTP 401\)/);
+    assert.match(byKey("FIRECRAWL_API_KEY_4").unknown, /Could not read FIRECRAWL_API_KEY_4 in Doppler example-project\/prd: Doppler Error: Could not find requested secret/);
+    assert.equal(byKey("FIRECRAWL_API_KEY_4").remaining, null);
     assert.ok(!result.stdout.includes("test-key-"), "a key value reached command output");
   } finally {
     await server.close();
@@ -594,7 +609,7 @@ test("a slot holding its own value is overwritten only when a pool secret holds 
   const orphan = memoryStore({ EXA_API_KEY: "test-key-only-copy-5555", EXA_API_KEY_1: KEYS.EXA_API_KEY_1, EXA_API_KEY_2: KEYS.EXA_API_KEY_2 });
   const refused = await rotateSlot(config, { to: "EXA_API_KEY_1" }, orphan);
   assert.equal(refused.outcome, "refused");
-  assert.match(refused.why, /EXA_API_KEY holds its own value and no pool secret holds the same one/);
+  assert.match(refused.why, /EXA_API_KEY holds its own value and no pool secret stores that same value itself/);
   assert.equal(orphan.writes.length, 0);
   assert.ok(refused.secrets.includes("test-key-only-copy-5555"), "the slot's own value is handed back for redaction");
 
@@ -795,4 +810,168 @@ test("ledger spend is summed across read chunks, multi-byte text and a last line
     EXA_API_KEY_1: { usd: 250, calls: 3000 },
     EXA_API_KEY_2: { usd: 250, calls: 1000 },
   });
+});
+
+test("[tavily] a key at its own limit reports no allowance while the plan still has credits", async () => {
+  const plan = { current_plan: "Researcher", plan_usage: 100, plan_limit: 1000 };
+  const unlimitedKey = "test-key-tavily-three-0003";
+  const server = await usageServer(
+    {},
+    {
+      [KEYS.TAVILY_API_KEY_1]: { key: { usage: 100, limit: 100 }, account: plan },
+      [KEYS.TAVILY_API_KEY_2]: { key: { usage: 10, limit: 100 }, account: plan },
+      [unlimitedKey]: { key: { usage: 100, limit: null }, account: plan },
+    }
+  );
+  try {
+    // The plan has 900 credits left for all three. Only the key cap differs.
+    assert.deepEqual(await readAllowance("tavily", KEYS.TAVILY_API_KEY_1, `${server.url}/tavily`), { remaining: 0, limit: 1000, unit: "credits" });
+    assert.deepEqual(await readAllowance("tavily", KEYS.TAVILY_API_KEY_2, `${server.url}/tavily`), { remaining: 90, limit: 1000, unit: "credits" });
+    // An unlimited key keeps the plan-only reading.
+    assert.deepEqual(await readAllowance("tavily", unlimitedKey, `${server.url}/tavily`), { remaining: 900, limit: 1000, unit: "credits" });
+
+    const keys = resolveKeysConfig({
+      tavily: { slot: "TAVILY_API_KEY", pool: ["TAVILY_API_KEY_1", "TAVILY_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order", base_url: `${server.url}/tavily` },
+    });
+    const memory = memoryStore({ TAVILY_API_KEY: "${TAVILY_API_KEY_1}", TAVILY_API_KEY_1: KEYS.TAVILY_API_KEY_1, TAVILY_API_KEY_2: KEYS.TAVILY_API_KEY_2 });
+    const { report } = await collectKeyStatus(keys, undefined, memory);
+    assert.deepEqual(
+      report.providers[0].accounts.map((account) => [account.keys, account.remaining, account.spent]),
+      [
+        [["TAVILY_API_KEY_1"], 0, true],
+        [["TAVILY_API_KEY_2"], 90, false],
+      ]
+    );
+
+    // in-order passes over the capped key even though the plan shows 900 left.
+    const rotation = await rotateSlot(keys.providers[0], { dryRun: true }, memory);
+    assert.equal(rotation.outcome, "dry-run");
+    assert.equal(rotation.target, "TAVILY_API_KEY_2");
+    assert.match(rotation.why, /first pool account above the floor of 0 \(90 left; 1 earlier in the pool at or below the floor\)/);
+    assert.equal(memory.writes.length, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test("[firecrawl] keys reporting the same plan and billing dates are not merged into one balance", async () => {
+  // Both report a 1,000-credit plan for the same period; only one has credits.
+  const schedule = { planCredits: 1000, billingPeriodStart: "2026-11-10T08:15:42.123Z", billingPeriodEnd: "2026-12-10T08:15:42.123Z" };
+  const server = await usageServer({
+    [KEYS.FIRECRAWL_API_KEY_1]: { ...schedule, remainingCredits: 0 },
+    [KEYS.FIRECRAWL_API_KEY_2]: { ...schedule, remainingCredits: 900 },
+  });
+  try {
+    const keys = resolveKeysConfig({
+      firecrawl: { slot: "FIRECRAWL_API_KEY", pool: ["FIRECRAWL_API_KEY_1", "FIRECRAWL_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order", floor: 100, base_url: `${server.url}/firecrawl` },
+    });
+    const memory = memoryStore({
+      FIRECRAWL_API_KEY: "${FIRECRAWL_API_KEY_1}",
+      FIRECRAWL_API_KEY_1: KEYS.FIRECRAWL_API_KEY_1,
+      FIRECRAWL_API_KEY_2: KEYS.FIRECRAWL_API_KEY_2,
+    });
+    const { report } = await collectKeyStatus(keys, undefined, memory);
+    assert.deepEqual(
+      report.providers[0].accounts.map((account) => [account.keys, account.remaining, account.in_slot]),
+      [
+        [["FIRECRAWL_API_KEY_1"], 0, true],
+        [["FIRECRAWL_API_KEY_2"], 900, false],
+      ]
+    );
+
+    // The slot sits on the drained key; the funded key is a separate account, so
+    // rotation reaches it instead of reading one zeroed balance for both.
+    const rotation = await rotateSlot(keys.providers[0], {}, memory);
+    assert.equal(rotation.outcome, "rotated");
+    assert.equal(rotation.target, "FIRECRAWL_API_KEY_2");
+    assert.deepEqual(memory.writes, [{ name: "FIRECRAWL_API_KEY", value: "${FIRECRAWL_API_KEY_2}" }]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("rotate refuses a target that resolves to unresolved reference text, before unchanged, dry-run or any write", async () => {
+  const config = resolveKeysConfig({
+    exa: { slot: "EXA_API_KEY", pool: ["EXA_API_KEY_1", "EXA_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order" },
+  }).providers[0];
+
+  // The slot works; the target exists in Doppler but its reference destination was deleted.
+  const dangling = memoryStore({ EXA_API_KEY: "${EXA_API_KEY_1}", EXA_API_KEY_1: KEYS.EXA_API_KEY_1, EXA_API_KEY_2: "${REMOVED_KEY}" });
+  for (const dryRun of [true, false]) {
+    const refused = await rotateSlot(config, { to: "EXA_API_KEY_2", dryRun }, dangling);
+    assert.equal(refused.outcome, "refused");
+    assert.equal(refused.target, "EXA_API_KEY_2");
+    assert.match(refused.why, /EXA_API_KEY_2 resolves to \$\{REMOVED_KEY\}, an unresolved reference/);
+  }
+  assert.equal(dangling.writes.length, 0);
+
+  // A slot already pointing at that target is not "unchanged": consumers would get the reference text.
+  const brokenSlot = memoryStore({ EXA_API_KEY: "${EXA_API_KEY_2}", EXA_API_KEY_1: KEYS.EXA_API_KEY_1, EXA_API_KEY_2: "${REMOVED_KEY}" });
+  const stuck = await rotateSlot(config, { to: "EXA_API_KEY_2" }, brokenSlot);
+  assert.equal(stuck.outcome, "refused");
+  assert.match(stuck.why, /unresolved reference/);
+  assert.equal(brokenSlot.writes.length, 0);
+
+  const blank = memoryStore({ EXA_API_KEY: "${EXA_API_KEY_1}", EXA_API_KEY_1: KEYS.EXA_API_KEY_1, EXA_API_KEY_2: "" });
+  const empty = await rotateSlot(config, { to: "EXA_API_KEY_2" }, blank);
+  assert.equal(empty.outcome, "refused");
+  assert.match(empty.why, /EXA_API_KEY_2 resolves to an empty value/);
+  assert.equal(blank.writes.length, 0);
+});
+
+test("rotate treats a pool reference back to the slot as an alias, not as a stored copy", async () => {
+  const config = resolveKeysConfig({
+    exa: { slot: "EXA_API_KEY", pool: ["EXA_API_KEY_1", "EXA_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order" },
+  }).providers[0];
+
+  // EXA_API_KEY_1 resolves to the slot's value today, but follows the slot after
+  // a write, so the old key would survive nowhere.
+  const alias = memoryStore({ EXA_API_KEY: "test-key-slot-own-3333", EXA_API_KEY_1: "${EXA_API_KEY}", EXA_API_KEY_2: "test-key-fresh-4444" });
+  const refused = await rotateSlot(config, { to: "EXA_API_KEY_2" }, alias);
+  assert.equal(refused.outcome, "refused");
+  assert.match(refused.why, /no pool secret stores that same value itself/);
+  assert.equal(alias.writes.length, 0);
+
+  // Pointing the slot at its own alias would make the slot refer to itself.
+  const cycle = await rotateSlot(config, { to: "EXA_API_KEY_1" }, alias);
+  assert.equal(cycle.outcome, "refused");
+  assert.match(cycle.why, /EXA_API_KEY_1 is a reference back to EXA_API_KEY/);
+  assert.equal(alias.writes.length, 0);
+
+  // A literal copy under a pool name is independent: the old key survives the write.
+  const copy = memoryStore({ EXA_API_KEY: "test-key-slot-own-3333", EXA_API_KEY_1: "test-key-slot-own-3333", EXA_API_KEY_2: "test-key-fresh-4444" });
+  const moved = await rotateSlot(config, { to: "EXA_API_KEY_2" }, copy);
+  assert.equal(moved.outcome, "rotated");
+  assert.equal(moved.was, "its own value, the same as EXA_API_KEY_1");
+  assert.deepEqual(copy.writes, [{ name: "EXA_API_KEY", value: "${EXA_API_KEY_2}" }]);
+  assert.equal(copy.secrets.EXA_API_KEY_1, "test-key-slot-own-3333");
+});
+
+test("a ledger holding text but no readable entry is reported as not read, unlike an empty ledger", async () => {
+  const dir = tempDir("cs-keys-ledger-");
+  const exa = { slot: "EXA_API_KEY", pool: ["EXA_API_KEY_1", "EXA_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order" };
+  const memory = memoryStore({ EXA_API_KEY: "${EXA_API_KEY_2}", EXA_API_KEY_1: KEYS.EXA_API_KEY_1, EXA_API_KEY_2: KEYS.EXA_API_KEY_2 });
+
+  const corruptPath = path.join(dir, "corrupt.jsonl");
+  writeFileSync(corruptPath, '{"ts":"2026-11-20T10:00:00.000Z","upstream":"exa"\nnot json at all\n');
+  assert.deepEqual(await ledgerSpend(corruptPath), { unread: `the ledger at ${corruptPath} holds no entry that could be read` });
+
+  const corrupt = await collectKeyStatus(resolveKeysConfig({ ledger: corruptPath, exa }), undefined, memory);
+  const provider = corrupt.report.providers[0];
+  assert.equal(provider.ledger_note, `the ledger at ${corruptPath} holds no entry that could be read`);
+  assert.deepEqual([provider.slot_ledger_usd, provider.slot_ledger_calls], [null, null]);
+  for (const account of provider.accounts) assert.deepEqual([account.ledger_usd, account.ledger_calls], [null, null]);
+  const table = formatKeyStatus(corrupt.report);
+  assert.ok(table.includes(`  ledger not read: the ledger at ${corruptPath} holds no entry that could be read\n`), table);
+  assert.ok(!table.includes("$0.00"), "a corrupt ledger must not be shown as zero spend");
+
+  // An empty file that is there is still a real zero.
+  const emptyPath = path.join(dir, "empty.jsonl");
+  writeFileSync(emptyPath, "");
+  const empty = await collectKeyStatus(resolveKeysConfig({ ledger: emptyPath, exa }), undefined, memory);
+  const zero = empty.report.providers[0];
+  assert.equal(zero.ledger_note, null);
+  assert.deepEqual([zero.slot_ledger_usd, zero.slot_ledger_calls], [0, 0]);
+  for (const account of zero.accounts) assert.deepEqual([account.ledger_usd, account.ledger_calls], [0, 0]);
+  assert.ok(formatKeyStatus(empty.report).includes("ledger: $0.00 over 0 calls"), formatKeyStatus(empty.report));
 });
