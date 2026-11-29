@@ -10,9 +10,21 @@ doc_type: architecture
 
 ## Architecture Thesis
 
-ColdSearch is one runtime that reaches multiple provider tools through a config-driven surface.
+Agents connect to a single internally hosted `coldsearch mcp` endpoint.
+ColdSearch serves a pinned catalog and reviewed skills, holds provider
+credentials, and writes a shared call ledger. At runtime it dispatches to an
+approved local MCP deployment or uses a locally pinned contract to call the
+provider's HTTP API. Discovery and update checks run separately from requests.
 
-Normalized capabilities (`search`, `extract`, `crawl`) are **category views** over heterogeneous provider-native tools, not apples-to-apples provider features. Each provider-native tool carries a profile (native params, common-view mappings, feature predicates) in the provider-tool profile registry, so routing can be requirement-aware and name collisions stay explicit (`docs/ADRs/005-provider-tool-profiles.md`). Useful vendor tools beyond the three capabilities are exposed through this controlled surface, not separate per-vendor CLIs or MCPs.
+The draft implements the shared endpoint and ledger. It still has hosted-MCP
+forwarding and remote specification refresh paths. The approved artifact
+workflow and cutover criteria are described in the
+[gateway guide](components/gateway.md#provider-update-workflow).
+
+The existing CLI has normalized category views (`search`, `extract`, and
+`crawl`) over heterogeneous provider tools. Its profiles describe native
+parameters, common-view mappings, and routing predicates. This is an existing
+execution surface during migration.
 
 ## Status Legend
 
@@ -25,7 +37,11 @@ Normalized capabilities (`search`, `extract`, `crawl`) are **category views** ov
 
 | Area | Status | Approach |
 |------|--------|----------|
-| CLI entrypoint | Current | `coldsearch` (+ `usearch` alias); search, extract, crawl, agent, status |
+| Hosted MCP gateway | Current (draft) | `coldsearch mcp` serves authenticated HTTP MCP and records upstream attempts |
+| Pinned provider tool and skill catalog | Planned | Approved local MCP versions, local API specifications or adapters, and pinned skill versions |
+| Provider update checks | Planned | Download or capture upstream changes and surface a reviewable diff before rollout |
+| Gateway search threads | Planned | Record prior calls and results by investigation for lookup and repeat detection |
+| CLI entrypoint | Current (transition) | `coldsearch` (+ `usearch` alias); search, extract, crawl, agent, status |
 | Normalized capabilities | Current | `search`, `extract`, `crawl` as category views over provider tools; adapters + fanout/RRF |
 | Provider-tool profile registry | Current | `ProviderToolProfile` per native tool; `tool list`/`tool info`; feature-predicate routing |
 | Provider-tool call execution | Current | Networked `tool call <provider>.<tool>` over the profile registry |
@@ -35,16 +51,16 @@ Normalized capabilities (`search`, `extract`, `crawl`) are **category views** ov
 | Search history / research memory | Current | Durable execution records; recent/search/show exploration; stored fanout inspection and related prior work |
 | Usage and audit logging | Current | JSONL usage log; richer flow logs and trace correlation Planned |
 | Agent mode | Current | ReAct loop; OpenAI-compatible LLM dispatch |
-| MCP gateway | Current | `coldsearch mcp`: fronts providers' own MCP servers, holds keys, logs every call, serves curated skills; see `docs/components/gateway.md` |
 | Service / API entrypoints for normalized capabilities | Planned | Same core, thin wrappers |
 | Execution backend seam | Current | `LocalExecutionBackend` owns in-process execution and is the seam for future backends |
 | Remote / hybrid worker implementation | Deferred | Async jobs behind CLI; centralized secrets; see `plans/2026-06-22-epic-5-remote-agentic-execution.md` |
-| Batch enrichment | Planned | JSONL batch in/out with dedup and cache |
+| Batch enrichment | Current (transition) | Resumable CLI JSONL jobs using the existing execution backend |
 
 ## Major Components
 
 | Component | Status | Responsibility | Detail |
 |-----------|--------|----------------|--------|
+| MCP gateway | Current (draft) | Shared endpoint, tool dispatch, credentials, and call ledger | `docs/components/gateway.md` |
 | Interface (`src/cli.ts`) | Current | Commands, JSON and human output | — |
 | Execution backend | Current | Local seam for search, extract, crawl, agent | `docs/components/execution-backends.md` |
 | Fanout engine | Current | Provider pools, fanout, RRF merge | `docs/ADRs/002-rrf-reranking.md` |
@@ -58,6 +74,10 @@ Normalized capabilities (`search`, `extract`, `crawl`) are **category views** ov
 
 ## Architectural Invariants
 
+- **Stable deployment.** Runtime tool listing, execution, and skill loading
+  use locally approved artifacts. Upstream discovery cannot change the
+  runtime catalog or execution path. Calls to vendor-hosted MCP endpoints
+  belong to discovery and contract checks.
 - **Config over code.** Routing, pools, keys, cache policy, and endpoints live in TOML, not hardcoded switches.
 - **Doppler for secret injection.** Operator secrets should enter the process through Doppler-managed environment injection where possible; ColdSearch code reads normal environment variables, explicit `env:` refs, `doppler:` refs, or keyless provider config and must not log secret values.
 - **Interface-agnostic core.** Routing, keys, retries, and normalization must not depend on whether the caller is CLI, API, or MCP (Planned entrypoints).
@@ -78,12 +98,22 @@ Normalized capabilities (`search`, `extract`, `crawl`) are **category views** ov
 | `docs/ADRs/004-ssrf-protection.md` | accepted | SSRF checks on agent fetch |
 | `docs/ADRs/005-provider-tool-profiles.md` | accepted | Provider-tool profiles + feature-predicate routing |
 
+## Gateway transition
+
+- Start with the tools used by the target research workflows. Identify the
+  pinned serving path and shipped skills for each provider variant.
+- Prove serving works from approved artifacts before switching agents to the
+  gateway. See the [rollout criteria](components/gateway.md#rollout-criteria).
+- Inventory consumers of the existing CLI, batch, and history. Keep useful
+  implementations or move their behavior to the gateway. Remove old entry
+  points when their work is covered or explicitly retired.
+- Update operator and agent entry docs at the same time. Preserve dated
+  evidence and superseded designs as references.
+
 ## Open Architecture Questions
 
-- Resolved: provider tools are modeled as profiles backing ColdSearch category views, discoverable via `coldsearch tool <list|info>`, with networked `tool call` execution implemented (`docs/ADRs/005-provider-tool-profiles.md`). The next active product work is searchable result memory/cache operations, followed by batch execution, operator UX, and agent trace correlation.
-- Which entrypoint ships first after CLI: HTTP API, MCP server, or both?
-- What cache freshness defaults balance hits vs stale results in agent loops?
-- Resolved: Doppler is the documented bootstrap path (`docs/KEY_MANAGEMENT.md`); BWS runtime support was removed and `bws:` refs now error (`docs/BWS_INTEGRATION.md` is the migration stub).
+- What cache freshness defaults balance hits and stale results in agent loops?
+- How will callers pass investigation identity across harnesses and sessions?
 
 ## Links
 
@@ -92,4 +122,4 @@ Normalized capabilities (`search`, `extract`, `crawl`) are **category views** ov
 - `docs/CONFIGURATION.md` — config reference
 - `docs/contributing/adding-a-provider.md` — adapter + provider-tool profile contract
 - `docs/components/` — subsystem detail
-- `plans/` — active implementation plans (informational; not authority)
+- `plans/` — existing CLI plans and evidence (reference)

@@ -228,16 +228,19 @@ tool_ttl = "6h"
 # ============================================
 # MCP GATEWAY (coldsearch mcp)
 # ============================================
-# One MCP endpoint in front of providers' own MCP servers. Each upstream's
-# `keys` list is the drain order: the next key is used when one runs out of
-# credit. Presets cover exa, firecrawl, parallel, tavily, brightdata, tinyfish
-# and context; see docs/components/gateway.md for every option.
+# Run one gateway service for internal MCP clients. For a trial, configure
+# a reviewed local OpenAPI file so the gateway calls the provider API using
+# that file's tool definitions. See docs/components/gateway.md for draft
+# status, the target provider update workflow, and rollout criteria.
 #
 # [gateway]
-# mode = "all"            # "lazy" for clients that load every tool schema
+# mode = "lazy"
 #
 # [gateway.upstreams.exa]
+# spec = "/etc/coldsearch/providers/exa/openapi.yaml"
 # keys = ["doppler:EXA_API_KEY"]
+# include = ["search"]
 #
 # [gateway.upstreams.firecrawl]
+# spec = "/etc/coldsearch/providers/firecrawl/openapi.json"
 # keys = ["doppler:FIRECRAWL_API_KEY"]

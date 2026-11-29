@@ -9,15 +9,19 @@ status: living
 
 ## Why This Exists
 
-Search providers expose overlapping tools and provider-specific interfaces. The problem is not only that callers can choose the wrong vendor. The larger opportunity is to make those tools comparable, reusable, cacheable, and observable from one place.
-
-ColdSearch exists so a user or agent can ask for web/search/extract/crawl-style work once, then let the runtime use multiple provider tools, compare their effectiveness, spread requests across available keys and free quotas, and preserve what happened for later inspection. Provider-specific power should remain reachable without forcing every caller back into separate MCPs, CLIs, dashboards, and hand-written scripts.
+Agents should connect to one ColdSearch MCP service hosted on our internal
+network. The service provides useful tools from multiple search providers,
+keeps their credentials and configuration in one place, and records each
+attempt so an operator can see what ran and how it worked. Provider-specific
+parameters and results remain available where they matter.
 
 ## In / Out
 
-**In:** A query, URL, provider-tool request, or batch of requests.
+**In** — A provider-tool call, a query, a URL, or a batch of requests. The
+shared agent entry point is the authenticated HTTP MCP endpoint.
 
-**Out:** Provider results, normalized common views where useful, raw provider detail where needed, searchable recent cache items, rich logs, and enough provenance to understand how the answer was produced.
+**Out** — Provider results, common views where useful, and an inspectable
+call record with provenance. Searchable shared history is a gateway goal.
 
 ## What This Is Not
 
@@ -31,13 +35,34 @@ ColdSearch exists so a user or agent can ask for web/search/extract/crawl-style 
 
 These goals are aspirations, not necessarily a reflection of the current codebase.
 
-**G1: Unified Access To Provider Tools.** One ColdSearch surface should reach the useful tools from Tavily, Brave, Exa, Serper, Jina, Firecrawl, SearXNG, and future providers.
+**G1: Unified Access To Provider Tools.** Configure each harness once and
+serve selected provider tools through the internal gateway. Run approved,
+pinned MCP implementations on infrastructure we control, or call the
+provider's API from a pinned local integration. Vendor-hosted MCP endpoints
+are sources for discovery and comparison only.
 
 **G2: Compare Provider Effectiveness.** ColdSearch should make it practical to run comparable work across providers, inspect the results, and learn which tools work best for which jobs.
 
-**G3: Search And Reuse Prior Work.** ColdSearch should build a searchable local memory of recent search/extract/tool results so later calls can surface relevant prior items before paying providers again. Reuse should prefer retrieval over blind replay; exact response replay is only acceptable when it is painless, explicit, and freshness policy allows it.
+**G3: Search And Reuse Prior Work.** Give agents searchable access to prior
+calls and results within an investigation so they can avoid spending another
+request on the same evidence. Preserve deliberate retries, freshness checks,
+and independent corroboration. Exact response replay is acceptable when
+explicit and allowed by freshness policy.
 
 **G4: Preserve Useful Provider Detail.** Common outputs should be easy to consume, but raw provider details should remain accessible when they matter.
+
+**G5. Keep Provider Tools and Skills Pinned.** Track each published server
+variant, API contract, and skill as a versioned artifact. Discover and flag
+upstream changes to tools, expected configuration, and instructions.
+Deployments use the approved artifacts until an update is accepted.
+
+## Transition
+
+The gateway is the primary direction. Existing CLI commands, history, and
+batch execution remain available during migration. Record which workflows are
+kept, moved to the gateway, or retired. Retire the old code and active
+instructions together once each decision is made, and keep dated reviews and
+evidence available as references.
 
 ## Pillars
 
