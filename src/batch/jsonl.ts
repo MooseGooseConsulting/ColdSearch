@@ -175,13 +175,6 @@ export function validateBatchInput(raw: unknown): asserts raw is BatchInputRecor
       errors.push("'commonOptions' must be an object when present");
     } else {
       const commonOptions = record.commonOptions as Record<string, unknown>;
-      if (hasCapability && record.capability !== "search") {
-        for (const field of ["includeDomains", "excludeDomains", "timeRange"] as const) {
-          if (commonOptions[field] !== undefined) {
-            errors.push(`'commonOptions.${field}' is only valid for 'search' capability records`);
-          }
-        }
-      }
       for (const field of Object.keys(commonOptions)) {
         if (!COMMON_OPTION_FIELDS.has(field)) {
           errors.push(`'commonOptions.${field}' is not a supported common option`);
@@ -206,6 +199,22 @@ export function validateBatchInput(raw: unknown): asserts raw is BatchInputRecor
       }
       if (commonOptions.timeRange !== undefined && typeof commonOptions.timeRange !== "string") {
         errors.push("'commonOptions.timeRange' must be a string when present");
+      }
+      // Blank ranges pass a typeof check but replay unfiltered results
+      // (treated as absent downstream); reject so authors declare intent.
+      if (typeof commonOptions.timeRange === "string" && !commonOptions.timeRange.trim()) {
+        errors.push("'commonOptions.timeRange' must be a non-empty string when present");
+      }
+      // Search-only filters are silently ignored on extract/crawl records;
+      // reject them so batch authors learn the record is misdeclared.
+      if (hasCapability && record.capability !== "search") {
+        for (const field of ["includeDomains", "excludeDomains", "timeRange"] as const) {
+          if (commonOptions[field] !== undefined) {
+            errors.push(
+              `'commonOptions.${field}' is only valid for search records (capability '${String(record.capability)}')`
+            );
+          }
+        }
       }
       if (
         commonOptions.includeContent !== undefined &&

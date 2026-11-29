@@ -36,6 +36,7 @@ import {
 } from "./dispatch/translate.js";
 import { runBatch } from "./batch/runner.js";
 import { getKeyReference } from "./logging/usage.js";
+import { flushCaptures } from "./testing/capture.js";
 import { HistoryStore } from "./history/store.js";
 import { searchHistory } from "./history/search.js";
 import { newExecutionId, type AgentRunStep, type ExecutionRecord } from "./history/types.js";
@@ -408,7 +409,7 @@ function parseArgs(args: string[]): ExtendedCLIOptions {
         const llm = args[i];
         if (!(LLM_PROVIDERS as readonly string[]).includes(llm)) {
           throw new Error(
-            `Invalid LLM provider: ${llm}. Supported: ${LLM_PROVIDERS.join(", ")} (Anthropic API is not used).`
+            `Invalid LLM provider: ${llm}. Supported: ${LLM_PROVIDERS.join(", ")}.`
           );
         }
         options.llmProvider = llm as LLMProvider;
@@ -948,7 +949,6 @@ async function runCrawlMode(options: ExtendedCLIOptions): Promise<void> {
 
   const result = await backend.crawl(options.query, {
     limit: options.limit,
-    limitSet: options.limitSet === true,
     depth: options.depth,
     providers: options.providers,
     singleProvider: options.singleProvider,
@@ -1598,6 +1598,7 @@ async function runToolCall(options: ExtendedCLIOptions): Promise<void> {
   console.log(formatOutput(result, options));
 
   if (!result.ok) {
+    await flushCaptures();
     process.exit(1);
   }
 }
@@ -1969,7 +1970,24 @@ function runCacheStats(options: ExtendedCLIOptions): void {
   if (stats.oldest_created_at) {
     lines.push(`  Oldest: ${stats.oldest_created_at}  Newest: ${stats.newest_created_at}`);
   }
+  if (stats.corrupt_entries > 0) {
+    lines.push(
+      `  Corrupt: ${stats.corrupt_entries} entr${stats.corrupt_entries === 1 ? "y" : "ies"} ` +
+        `unreadable or with invalid metadata`
+    );
+  }
   printData(data, lines.join("\n"), options);
+  reportCacheProblems("skipped (not cache-owned)", stats.skipped, options);
+}
+
+/**
+ * Human mode only: list non-secret cache maintenance problems on stderr so a
+ * count is never the sole signal. `--json`/`--pretty` stdout stays pure JSON
+ * (the same details are in the payload).
+ */
+function reportCacheProblems(label: string, items: string[], options: ExtendedCLIOptions): void {
+  if (options.json || options.pretty) return;
+  for (const item of items) console.error(`  ${label}: ${item}`);
 }
 
 /**
@@ -1985,11 +2003,17 @@ function runCacheClear(options: ExtendedCLIOptions): void {
       command: "cache clear",
       removed: result.removed,
       errors: result.errors.length > 0 ? result.errors : undefined,
+      skipped: result.skipped.length > 0 ? result.skipped : undefined,
     },
     `Removed ${result.removed} replay-cache entr${result.removed === 1 ? "y" : "ies"}.` +
-      (result.errors.length > 0 ? ` (${result.errors.length} removal error(s))` : ""),
+      (result.errors.length > 0 ? ` (${result.errors.length} removal error(s))` : "") +
+      (result.skipped.length > 0
+        ? ` (${result.skipped.length} non-owned path(s) left untouched)`
+        : ""),
     options
   );
+  reportCacheProblems("error", result.errors, options);
+  reportCacheProblems("left untouched", result.skipped, options);
 }
 
 function runCacheCommand(options: ExtendedCLIOptions): void {
@@ -2118,6 +2142,7 @@ async function main(): Promise<void> {
     // operators and scripts get a machine-readable category on stderr.
     const { category, message } = classifyError(error);
     console.error(`Error (${category}): ${message}`);
+    await flushCaptures();
     process.exit(1);
   }
 }

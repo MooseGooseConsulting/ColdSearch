@@ -8,17 +8,6 @@ import type {
   CrawlCallOptions,
 } from "../types.js";
 
-/** Polling failed after Firecrawl accepted a job. The job may still be running. */
-export class FirecrawlCrawlPollError extends Error {
-  readonly jobId: string;
-
-  constructor(jobId: string, detail: string, options?: { cause?: unknown }) {
-    super(`Firecrawl crawl poll failed for job ${jobId}: ${detail}`, options);
-    this.name = "FirecrawlCrawlPollError";
-    this.jobId = jobId;
-  }
-}
-
 /** The provider explicitly reported that an accepted crawl job is terminal. */
 export class FirecrawlCrawlTerminalError extends Error {
   readonly jobId: string;
@@ -30,6 +19,34 @@ export class FirecrawlCrawlTerminalError extends Error {
         : `Firecrawl crawl job '${jobId}' failed: ${detail}`
     );
     this.name = "FirecrawlCrawlTerminalError";
+    this.jobId = jobId;
+  }
+}
+
+/**
+ * Quota exhaustion mid-poll: the job exists server-side and stays resumable,
+ * so it carries the jobId across the adapter boundary (CodeRabbit on #69).
+ */
+export class FirecrawlCrawlQuotaError extends Error {
+  readonly jobId: string;
+
+  constructor(jobId: string, detail: string, cause?: unknown) {
+    super(`Firecrawl crawl job '${jobId}' hit quota exhaustion: ${detail}`, { cause });
+    this.name = "FirecrawlCrawlQuotaError";
+    this.jobId = jobId;
+  }
+}
+
+/**
+ * Ambiguous poll failure after the job was accepted: the job may still be
+ * running server-side, so carry the jobId for retention (Codex on #69).
+ */
+export class FirecrawlCrawlPollError extends Error {
+  readonly jobId: string;
+
+  constructor(jobId: string, detail: string, cause?: unknown) {
+    super(`Firecrawl crawl poll failed for job ${jobId}: ${detail}`, { cause });
+    this.name = "FirecrawlCrawlPollError";
     this.jobId = jobId;
   }
 }
@@ -101,6 +118,14 @@ function sanitizeFormats(value: unknown): string[] {
 /** Request Markdown alongside configured formats for the normalized content field. */
 function normalizedTextFormats(value: unknown): string[] {
   const formats = sanitizeFormats(value);
+  // rawBase64 cannot back a normalized text result: alone it returns no
+  // Markdown to populate content, and Firecrawl rejects it in combination.
+  // Reject up front (Devin on #69) instead of sending a doomed request.
+  if (formats.includes("rawBase64")) {
+    throw new Error(
+      'Invalid Firecrawl formats: "rawBase64" cannot back normalized extract/crawl results.'
+    );
+  }
   return formats.includes("markdown") ? formats : [...formats, "markdown"];
 }
 
@@ -180,7 +205,7 @@ export class FirecrawlAdapter implements SearchAdapter {
         },
         body: JSON.stringify(body),
       },
-      { label: "Firecrawl search" }
+      { label: "Firecrawl search", secrets: apiKey ? [apiKey] : [] }
     );
 
     if (!data.success || data.error) {
@@ -267,6 +292,7 @@ export class FirecrawlAdapter implements SearchAdapter {
       }),
     }, {
       label: "Firecrawl extract",
+      secrets: apiKey ? [apiKey] : [],
     });
 
     if (!data.success || data.error) {
@@ -332,6 +358,7 @@ export class FirecrawlAdapter implements SearchAdapter {
         }),
       }, {
         label: "Firecrawl crawl start",
+        secrets: apiKey ? [apiKey] : [],
       });
 
       if (!startData.success || !startData.id) {
@@ -370,6 +397,7 @@ export class FirecrawlAdapter implements SearchAdapter {
           label: "Firecrawl crawl poll",
           retries: 0,
           timeoutMs: 5000,
+          secrets: apiKey ? [apiKey] : [],
         });
       } catch (error) {
         if (error instanceof HTTPRequestError) {
@@ -379,8 +407,11 @@ export class FirecrawlAdapter implements SearchAdapter {
             error.status === 408 ||
             error.status === 429;
 
-          if (!isTransientStatus || isQuotaExhausted(error)) {
-            throw new FirecrawlCrawlPollError(jobId, error.message, { cause: error });
+          if (isQuotaExhausted(error)) {
+            throw new FirecrawlCrawlQuotaError(jobId, error.message, error);
+          }
+          if (!isTransientStatus) {
+            throw new FirecrawlCrawlPollError(jobId, error.message, error);
           }
 
           continue;
@@ -393,11 +424,7 @@ export class FirecrawlAdapter implements SearchAdapter {
           continue;
         }
 
-        throw new FirecrawlCrawlPollError(
-          jobId,
-          error instanceof Error ? error.message : String(error),
-          { cause: error }
-        );
+        throw new FirecrawlCrawlPollError(jobId, (error as Error).message, error);
       }
 
       if (statusData.status === "failed" || statusData.status === "cancelled") {
@@ -411,7 +438,9 @@ export class FirecrawlAdapter implements SearchAdapter {
       }
 
       if (statusData.success === false || statusData.error) {
-        throw new FirecrawlCrawlPollError(jobId, statusData.error || "Unknown error");
+        throw new Error(
+          `Firecrawl crawl poll returned an error for job '${jobId}': ${statusData.error || "Unknown error"}`
+        );
       }
 
       if (statusData.status === "completed" && statusData.data) {

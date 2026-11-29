@@ -109,9 +109,9 @@ test("firecrawl crawl preserves quota rejection during polling instead of treati
   });
   t.after(restore);
   await assert.rejects(new FirecrawlAdapter().crawl("https://x.example", "k"), (error) => {
-    assert.match(error.message, /crawl poll failed/);
+    assert.match(error.message, /hit quota exhaustion/);
+    assert.equal(error.jobId, "quota-job");
     assert.equal(isQuotaExhausted(error), true);
-    assert.equal(error.cause.status, 402);
     return true;
   });
   assert.equal(pollCount, 1);
@@ -344,5 +344,76 @@ test("firecrawl rejects a blank resume job id instead of polling it", async () =
     assert.equal(fetches, 0);
   } finally {
     restore();
+  }
+});
+
+test("firecrawl crawl keeps the 30-poll budget and returns a resumable pending job", async () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
+
+  let pollCount = 0;
+  const restore = installFetchMock({
+    "POST https://api.firecrawl.dev/v2/crawl": async () =>
+      jsonResponse({ success: true, id: "job-pending" }),
+    "GET https://api.firecrawl.dev/v2/crawl/job-pending": async () => {
+      pollCount++;
+      return jsonResponse({ success: true, status: "scraping" });
+    },
+  });
+  try {
+    const results = await new FirecrawlAdapter().crawl("https://example.com", "k", { limit: 1 });
+    assert.deepEqual(results, [{
+      url: "https://example.com",
+      title: "",
+      content: "",
+      status: "pending",
+      jobId: "job-pending",
+    }]);
+    assert.equal(pollCount, 30);
+  } finally {
+    restore();
+    globalThis.setTimeout = originalSetTimeout;
+  }
+});
+
+test("provider-envelope fixtures replay through the adapter (Codex on #87)", async (t) => {
+  const { readFileSync } = await import("node:fs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const fixtureDir = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "provider-envelopes");
+  const load = (name) => JSON.parse(readFileSync(join(fixtureDir, name), "utf8"));
+
+  const searchFixture = load("firecrawl-search-200.json");
+  assert.equal(searchFixture.fixtureVersion, 1);
+  const searchRestore = installFetchMock({
+    "POST https://api.firecrawl.dev/v2/search": async () =>
+      new Response(searchFixture.responseBodyText, {
+        status: searchFixture.status,
+        headers: { "Content-Type": "application/json" },
+      }),
+  });
+  try {
+    const results = await new FirecrawlAdapter().search("q", "k");
+    assert.ok(results.length > 0, "search fixture must normalize to results");
+    assert.equal(results[0].source, "firecrawl");
+  } finally {
+    searchRestore();
+  }
+
+  for (const name of ["firecrawl-scrape-markdown-200.json", "firecrawl-scrape-html-200.json"]) {
+    const scrapeFixture = load(name);
+    const scrapeRestore = installFetchMock({
+      "POST https://api.firecrawl.dev/v2/scrape": async () =>
+        new Response(scrapeFixture.responseBodyText, {
+          status: scrapeFixture.status,
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    try {
+      const result = await new FirecrawlAdapter().extract("https://example.com/x", "k");
+      assert.ok(result.content.length > 0, `${name} must extract content`);
+    } finally {
+      scrapeRestore();
+    }
   }
 });

@@ -13,7 +13,6 @@ import { capabilityCacheIdentity } from "../contracts/endpoint-identity.js";
 import {
   NoEligibleProviderFeatureError,
   resolveCapabilityProviders,
-  validateSelectedProviders,
 } from "../providers.js";
 import {
   IntentRejectionError,
@@ -111,6 +110,99 @@ function searchProviderLimitIdentity(
   };
 }
 
+/**
+ * Non-secret search filters that reach the provider wire and therefore shape
+ * the returned payload. Mirrors the read sites in each search adapter:
+ * serper (location), brave (safesearch), firecrawl (sources), tavily
+ * (search_depth/topic/time_range), searxng (categories/engines/language/pageno/
+ * time_range/safesearch/theme), exa (type/category/highlights/maxCharacters/
+ * maxAgeHours/includeDomains/excludeDomains), brightdata (zone/searchEngine/
+ * country). Values are normalized the way the adapters normalize them
+ * (trimmed, validated) so the key matches effective requests, not raw config.
+ */
+const SEARCH_FILTER_OPTIONS: Record<string, readonly string[]> = {
+  serper: ["location"],
+  brave: ["safesearch"],
+  firecrawl: ["sources"],
+  tavily: ["search_depth", "topic", "time_range"],
+  searxng: ["categories", "engines", "language", "pageno", "time_range", "safesearch", "theme"],
+  exa: ["searchType", "category", "highlights", "maxCharacters", "maxAgeHours", "includeDomains", "excludeDomains"],
+  brightdata: ["zone", "serpZone", "searchEngine", "searchCountry", "country"],
+};
+
+function normalizeFilterValue(
+  provider: string,
+  key: string,
+  value: unknown,
+  allOptions: Record<string, unknown> = {}
+): unknown {
+  // Mirror the adapter: highlights mode ignores maxCharacters entirely.
+  if (provider === "exa" && key === "maxCharacters" && allOptions.highlights === true) {
+    return undefined;
+  }
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (provider === "brave" && key === "safesearch") {
+      // Match the adapter exactly: only the lowercase enum reaches the wire
+      // (BraveAdapter checks BRAVE_SAFESEARCH_VALUES without case folding).
+      // A case-variant config omits the param, so it must key identically
+      // to an absent value rather than to the corrected lowercase form.
+      return ["off", "moderate", "strict"].includes(trimmed) ? trimmed : undefined;
+    }
+    if (provider === "firecrawl" && key === "sources") {
+      // Key the raw config value, not the sanitized subset: sanitizeSources
+      // throws on invalid entries while a filtered key would silently map
+      // distinct invalid configs to the same entry.
+      if (!Array.isArray(value)) return undefined;
+      return value.length > 0 ? value : undefined;
+    }
+    if (provider === "tavily" && key === "search_depth") {
+      return ["basic", "advanced", "fast", "ultra-fast"].includes(trimmed) ? trimmed : undefined;
+    }
+    return trimmed;
+  }
+  if (typeof value === "number") {
+    if (key === "pageno" || key === "maxCharacters" || key === "maxAgeHours") return value;
+    return undefined;
+  }
+  if (typeof value === "boolean") {
+    if (key === "highlights") return value;
+    return undefined;
+  }
+  if (Array.isArray(value)) {
+    if (provider === "firecrawl" && key === "sources") {
+      return value.length > 0 ? value : undefined;
+    }
+    if (
+      (provider === "exa" && (key === "includeDomains" || key === "excludeDomains")) ||
+      (provider === "searxng" && (key === "categories" || key === "engines"))
+    ) {
+      return value.length > 0 ? value : undefined;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Cache identity for effective provider search filters (Codex P2 on #83). */
+function searchFilterIdentity(config: Config): Record<string, unknown> {
+  const providers = config.capabilities.search?.providers ?? [];
+  return Object.fromEntries(
+    providers.map((provider) => {
+      const keys = SEARCH_FILTER_OPTIONS[provider] ?? [];
+      const options = config.providers[provider]?.options ?? {};
+      const filters = Object.fromEntries(
+        keys
+          .map((key) => [key, normalizeFilterValue(provider, key, options[key], options)] as const)
+          .filter(([, v]) => v !== undefined)
+      );
+      return [provider, filters];
+    })
+  );
+}
+
 /** Effective content format for each provider in the default extract pool. */
 function extractProviderFormatIdentity(
   config: Config,
@@ -146,6 +238,29 @@ const isSearchCachePayload = (p: unknown): p is SearchResult =>
   typeof p === "object" &&
   Array.isArray((p as SearchResult).results) &&
   Array.isArray((p as SearchResult).providersUsed);
+
+/**
+ * Effective Bright Data extract country per provider in the default extract
+ * pool (Codex on #83: country/searchCountry reach the Unlocker wire via
+ * optionalStringOption but were absent from the extract cache key).
+ * Mirrors the adapter precedence: country, then searchCountry, default "us".
+ */
+function brightdataCountryIdentity(config: Config): Record<string, string> {
+  const providers = config.capabilities.extract?.providers ?? [];
+  return Object.fromEntries(
+    providers
+      .filter((provider) => provider === "brightdata")
+      .map((provider) => {
+        const providerOptions = config.providers[provider]?.options ?? {};
+        const pick = (name: string): unknown =>
+          Object.entries(providerOptions).find(([key]) => key.toLowerCase() === name)?.[1];
+        const raw = pick("country") ?? pick("searchcountry");
+        const country =
+          typeof raw === "string" && raw.trim() ? raw.trim() : "us";
+        return [provider, country];
+      })
+  );
+}
 
 interface SearchHistorySnapshot {
   input: string;
@@ -355,18 +470,6 @@ export class LocalExecutionBackend implements ExecutionBackend {
       ...options,
       requestedProviders: [...(options.requestedProviders ?? options.providers ?? [])],
     };
-    // Native-only intents narrow the override before capability validation.
-    // Reject unknown or incapable providers against the original selection.
-    if (requestedOptions.providers?.length) {
-      try {
-        validateSelectedProviders(this.config, capability, requestedOptions.providers);
-      } catch (error) {
-        this.flushWarnings(
-          await this.recordIntentRejection(capability, input, requestedOptions, error)
-        );
-        throw error;
-      }
-    }
     try {
       return resolveOptionsForIntent(capability, this.config, requestedOptions);
     } catch (error) {
@@ -514,6 +617,7 @@ export class LocalExecutionBackend implements ExecutionBackend {
             this.config,
             options.limitSet === false
           ),
+          searchFilterIdentity: searchFilterIdentity(this.config),
         })
       : null;
 
@@ -769,6 +873,7 @@ export class LocalExecutionBackend implements ExecutionBackend {
           format: effectiveReturnFormat,
           providerFormats: extractProviderFormatIdentity(this.config, options),
           providerHeaders: jinaCacheHeaders,
+          brightdataCountry: brightdataCountryIdentity(this.config),
         })
       : null;
 

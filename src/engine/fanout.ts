@@ -6,7 +6,7 @@ import {
   providerSupportsCapability,
   resolveCapabilityProviders,
 } from "../providers.js";
-import { FirecrawlCrawlPollError, FirecrawlCrawlTerminalError } from "../adapters/firecrawl.js";
+import { FirecrawlCrawlPollError, FirecrawlCrawlQuotaError, FirecrawlCrawlTerminalError } from "../adapters/firecrawl.js";
 import { isQuotaExhausted } from "../http.js";
 import { HTTPRequestError } from "../http.js";
 import { UsageLogger } from "../logging/usage.js";
@@ -94,10 +94,17 @@ export interface FanoutOptions {
   requireFeatures?: string[];
   /**
    * Portable invocation options, translated per provider through the wired
-   * tool's mapsCommonOptions view before the adapter call. Only `limit` is
-   * forwarded.
+   * tool's mapsCommonOptions view before the adapter call (1:1 scalar
+   * mappings only). An explicit search limit is offered to providers that
+   * declare a limit mapping; the reranker truncation still applies after
+   * merging.
    */
   commonOptions?: CommonOptions;
+  /**
+   * Providers excluded by intent routing with reasons. Merged into
+   * skippedProviders by getProvidersForCapability (Codex on #85).
+   */
+  intentExcludedProviders?: Record<string, string>;
   /**
    * Agent run ID for usage-log correlation. Present only when an agent run
    * triggered this call; non-agent calls stay valid without it. `run_id`
@@ -163,8 +170,6 @@ export class AllProvidersFailedError extends Error {
   readonly discardedResumeJobs: Array<Pick<PendingCrawlJob, "provider" | "jobId">>;
   readonly providerHttpErrors: Record<string, HTTPRequestError>;
   readonly skippedProviders: Record<string, string>;
-  /** Jobs accepted before an ambiguous poll failure. Kept for batch resume. */
-  readonly acceptedCrawlJobs: PendingCrawlJob[];
 
   constructor(
     errors: Record<string, string>,
@@ -173,8 +178,7 @@ export class AllProvidersFailedError extends Error {
     providerHttpErrors: Record<string, HTTPRequestError> = {},
     skippedProviders: Record<string, string> = {},
     terminalResumeJobs: PendingCrawlJob[] = [],
-    discardedResumeJobs: PendingCrawlJob[] = [],
-    acceptedCrawlJobs: PendingCrawlJob[] = []
+    discardedResumeJobs: PendingCrawlJob[] = []
   ) {
     super(`All providers failed: ${JSON.stringify(errors)}`);
     this.name = "AllProvidersFailedError";
@@ -185,7 +189,6 @@ export class AllProvidersFailedError extends Error {
     this.discardedResumeJobs = discardedResumeJobs.map(({ provider, jobId }) => ({ provider, jobId }));
     this.providerHttpErrors = providerHttpErrors;
     this.skippedProviders = skippedProviders;
-    this.acceptedCrawlJobs = acceptedCrawlJobs.map((job) => ({ ...job }));
     // In-memory redaction context only: keep resolved credentials off the
     // serialized surface. JSON.stringify on a caught error picks up
     // enumerable own properties, so an enumerable secretsUsed would leak
@@ -197,7 +200,6 @@ export class AllProvidersFailedError extends Error {
     // status/label/body available in memory for classification and debugging,
     // but off the enumerable surface used by loggers and JSON serializers.
     Object.defineProperty(this, "providerHttpErrors", { enumerable: false });
-    Object.defineProperty(this, "acceptedCrawlJobs", { enumerable: false });
   }
 }
 
@@ -288,7 +290,11 @@ export class FanoutEngine {
     }
     return {
       ...plan,
-      skippedProviders: { ...filtered.skippedProviders, ...plan.skippedProviders },
+      skippedProviders: {
+        ...filtered.skippedProviders,
+        ...(options.intentExcludedProviders ?? {}),
+        ...plan.skippedProviders,
+      },
     };
   }
 
@@ -625,7 +631,6 @@ export class FanoutEngine {
     const requestedUrl = url.trim();
     const resumePendingJobs: PendingCrawlJob[] = [];
     const pendingJobs: PendingCrawlJob[] = [];
-    const quotaAcceptedJobs: PendingCrawlJob[] = [];
     const terminalResumeJobs: PendingCrawlJob[] = [];
     const discardedResumeJobs: PendingCrawlJob[] = [];
     const resumeProviders = new Set<string>();
@@ -735,7 +740,7 @@ export class FanoutEngine {
               pending: true,
               response_time_ms: durationMs,
               error: pendingMessage,
-            ...usageRunId,
+              ...usageRunId,
             });
             attempts.push({
               provider,
@@ -757,7 +762,7 @@ export class FanoutEngine {
             key: keyRef,
             success: true,
             response_time_ms: durationMs,
-          ...usageRunId,
+            ...usageRunId,
           });
           attempts.push({
             provider,
@@ -792,7 +797,7 @@ export class FanoutEngine {
             response_time_ms: durationMs,
             error: (error as Error).message,
             ...(quotaExhausted ? { quota_exhausted: true } : {}),
-          ...usageRunId,
+            ...usageRunId,
           });
           attempts.push({
             provider,
@@ -899,7 +904,7 @@ export class FanoutEngine {
             success: false,
             response_time_ms: durationMs,
             error,
-          ...usageRunId,
+            ...usageRunId,
           });
           attempts.push({
             provider,
@@ -956,7 +961,7 @@ export class FanoutEngine {
             pending: true,
             response_time_ms: durationMs,
             error: pendingMessage,
-          ...usageRunId,
+            ...usageRunId,
           });
           attempts.push({
             provider,
@@ -993,7 +998,7 @@ export class FanoutEngine {
         });
         return {
           results: [...fallbackPartialResults, ...pageResults],
-          pendingJobs: [...pendingJobs, ...resumePendingJobs, ...quotaAcceptedJobs],
+          pendingJobs: [...pendingJobs, ...resumePendingJobs],
           provider,
           status: pendingJobs.length + resumePendingJobs.length > 0 ? "pending" : "completed",
           ...(
@@ -1013,53 +1018,11 @@ export class FanoutEngine {
         const durationMs = Math.round(performance.now() - start);
         const quotaExhausted = isQuotaExhausted(error);
         recoveringQuota ||= quotaExhausted;
+        errors[provider] = (error as Error).message;
         // Firecrawl wraps non-transient polling HTTP errors to add job context.
         // Keep the original response status for the final operator-facing category.
         const httpError = findHttpRequestError(error);
         if (httpError) providerHttpErrors[provider] = httpError;
-        if (error instanceof FirecrawlCrawlPollError && !quotaExhausted) {
-          pendingJobs.push({
-            provider,
-            jobId: error.jobId,
-            url: requestedUrl,
-          });
-          errors[provider] = error.message;
-          this.usageLogger.write({
-            timestamp: new Date().toISOString(),
-            provider,
-            capability: "crawl",
-            key: keyRef,
-            success: false,
-            pending: true,
-            response_time_ms: durationMs,
-            error: error.message,
-            ...(quotaExhausted ? { quota_exhausted: true } : {}),
-            ...usageRunId,
-          });
-          attempts.push({
-            provider,
-            ...provenance,
-            success: false,
-            pending: true,
-            error: error.message,
-            duration_ms: durationMs,
-            key_ref: keyRef,
-            ...(quotaExhausted ? { quota_exhausted: true } : {}),
-          });
-          // The provider already accepted this job. Starting another crawl
-          // would leave the accepted handle untracked.
-          break;
-        }
-        if (error instanceof FirecrawlCrawlPollError) {
-          // Quota still fails the attempt so classification stays quota, but
-          // the accepted job id has to survive for a later resume.
-          quotaAcceptedJobs.push({
-            provider,
-            jobId: error.jobId,
-            url: requestedUrl,
-          });
-        }
-        errors[provider] = (error as Error).message;
         this.usageLogger.write({
           timestamp: new Date().toISOString(),
           provider,
@@ -1080,6 +1043,17 @@ export class FanoutEngine {
           key_ref: keyRef,
           ...(quotaExhausted ? { quota_exhausted: true } : {}),
         });
+        // A quota error mid-poll leaves a live server-side job: retain the
+        // resume handle so fallback and final responses stay resumable.
+        if (error instanceof FirecrawlCrawlQuotaError) {
+          pendingJobs.push({ provider, jobId: error.jobId, url: requestedUrl });
+        }
+        // An ambiguous poll failure after accept may still complete
+        // server-side: retain the handle and stop burning providers.
+        if (error instanceof FirecrawlCrawlPollError) {
+          pendingJobs.push({ provider, jobId: error.jobId, url: requestedUrl });
+          if (quotaFallbackProviders !== undefined) break;
+        }
         if (quotaFallbackProviders !== undefined && !recoveringQuota) break;
       }
     }
@@ -1088,7 +1062,7 @@ export class FanoutEngine {
     if (remainingPendingJobs.length > 0) {
       return {
         results: fallbackPartialResults,
-        pendingJobs: [...remainingPendingJobs, ...quotaAcceptedJobs],
+        pendingJobs: remainingPendingJobs,
         provider: remainingPendingJobs[0]!.provider,
         status: "pending",
         ...(options.resumeFallbackCompleted
@@ -1113,8 +1087,7 @@ export class FanoutEngine {
       providerHttpErrors,
       skippedProviders,
       terminalResumeJobs,
-      discardedResumeJobs,
-      quotaAcceptedJobs
+      discardedResumeJobs
     );
   }
 
@@ -1183,7 +1156,6 @@ export class FanoutEngine {
     } catch (error) {
       const durationMs = Math.round(performance.now() - start);
       const quotaExhausted = isQuotaExhausted(error);
-      const httpError = findHttpRequestError(error);
       this.usageLogger.write({
         timestamp: new Date().toISOString(),
         provider,
@@ -1199,7 +1171,7 @@ export class FanoutEngine {
         provider,
         results: [],
         error: (error as Error).message,
-        ...(httpError ? { httpError } : {}),
+        ...(error instanceof HTTPRequestError ? { httpError: error } : {}),
         quotaExhausted,
         durationMs,
         keyRef,
