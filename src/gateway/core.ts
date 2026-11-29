@@ -46,6 +46,13 @@ interface KeyState {
   until: number;
   reason: KeyFault;
   since: string;
+  /**
+   * Fingerprint (sha256 hex) of the credential value that failed. A cooldown
+   * belongs to that key, not to the reference that named it: when a rotation
+   * re-points the reference, the next key ordering sees the new value and
+   * drops the cooldown. Absent in state written before this field existed.
+   */
+  credential?: string;
 }
 
 export interface GatewayStatus {
@@ -141,6 +148,12 @@ export class GatewayCore {
   readonly ledger: Ledger;
   private readonly upstreams: Map<string, UpstreamConfig>;
   private readonly connections = new Map<string, { fingerprint: string; client: UpstreamClient }>();
+  /**
+   * One connect in flight per (upstream, key reference). Two calls that start
+   * together would otherwise both see an empty slot, each open an upstream
+   * client, and the second `set` would leak the first without closing it.
+   */
+  private readonly connecting = new Map<string, Promise<{ client: UpstreamClient; credential: string }>>();
   private readonly toolCache = new Map<string, { at: number; tools: Tool[] }>();
   private readonly upstreamErrors = new Map<string, string>();
   private readonly secrets = new Set<string>();
@@ -197,12 +210,15 @@ export class GatewayCore {
     return state && state.until > this.now() ? state : undefined;
   }
 
-  private markKey(upstream: string, keyRef: string, reason: KeyFault): void {
+  private markKey(upstream: string, keyRef: string, reason: KeyFault, credential?: string): void {
     const now = this.now();
     this.keyStates[this.stateId(upstream, keyRef)] = {
       until: now + this.config.exhaustedCooldownMs,
       reason,
       since: new Date(now).toISOString(),
+      // Keep the last known fingerprint when this failure could not resolve
+      // the key, so a later ordering can still tell that it was rotated.
+      credential: credential ?? this.keyStates[this.stateId(upstream, keyRef)]?.credential,
     };
     this.saveState();
   }
@@ -211,31 +227,81 @@ export class GatewayCore {
    * Keys to try, in order: usable keys in configured order, then skipped keys
    * soonest-to-return first, so a call is still attempted when every key is
    * marked and the first one has since been topped up or reset.
+   *
+   * A marked reference is resolved again first: a rotation re-points the
+   * reference at a funded account, and the cooldown followed the old
+   * credential. When the value changed the mark is dropped, so the rotated
+   * key is ordered by position again instead of staying behind a fallback
+   * that keeps working. Resolution failure leaves the mark in place.
    */
-  private keyOrder(upstream: UpstreamConfig): string[] {
+  private async keyOrder(upstream: UpstreamConfig): Promise<string[]> {
     if (upstream.auth === "none") return [""];
-    const usable = upstream.keys.filter((key) => !this.skipped(upstream.name, key));
-    const marked = upstream.keys
-      .filter((key) => this.skipped(upstream.name, key))
-      .sort((a, b) => this.skipped(upstream.name, a)!.until - this.skipped(upstream.name, b)!.until);
-    return [...usable, ...marked];
+    const usable: string[] = [];
+    const marked: Array<{ key: string; until: number }> = [];
+    let cleared = false;
+    for (const key of upstream.keys) {
+      const state = this.skipped(upstream.name, key);
+      if (!state) {
+        usable.push(key);
+        continue;
+      }
+      if (state.credential) {
+        let value: string | undefined;
+        try {
+          value = await this.resolveKey(key);
+        } catch {
+          value = undefined;
+        }
+        if (value !== undefined && createHash("sha256").update(value).digest("hex") !== state.credential) {
+          delete this.keyStates[this.stateId(upstream.name, key)];
+          cleared = true;
+          usable.push(key);
+          continue;
+        }
+      }
+      marked.push({ key, until: state.until });
+    }
+    if (cleared) this.saveState();
+    marked.sort((a, b) => a.until - b.until);
+    return [...usable, ...marked.map((entry) => entry.key)];
   }
 
   // --- connections ---------------------------------------------------------
 
-  private async connect(upstream: UpstreamConfig, keyRef: string): Promise<UpstreamClient> {
+  /**
+   * Connect one key reference, sharing a connect already in flight for the
+   * same (upstream, reference). The shared promise is dropped once it settles,
+   * so a failure is retried by the next caller instead of being cached.
+   */
+  private connect(upstream: UpstreamConfig, keyRef: string): Promise<{ client: UpstreamClient; credential: string }> {
+    const id = this.stateId(upstream.name, keyRef);
+    const pending = this.connecting.get(id);
+    if (pending) return pending;
+    const attempt = this.openConnection(upstream, keyRef, id);
+    this.connecting.set(id, attempt);
+    const settle = () => {
+      if (this.connecting.get(id) === attempt) this.connecting.delete(id);
+    };
+    void attempt.then(settle, settle);
+    return attempt;
+  }
+
+  private async openConnection(
+    upstream: UpstreamConfig,
+    keyRef: string,
+    id: string
+  ): Promise<{ client: UpstreamClient; credential: string }> {
     const value = keyRef ? await this.resolveKey(keyRef) : "";
     if (value) this.secrets.add(value);
     // The fingerprint notices a key reference whose value was changed in the
     // secret store, so the next call reconnects with the new value.
     const fingerprint = createHash("sha256").update(value).digest("hex");
-    const id = this.stateId(upstream.name, keyRef);
     const existing = this.connections.get(id);
-    if (existing && existing.fingerprint === fingerprint) return existing.client;
+    if (existing && existing.fingerprint === fingerprint) return { client: existing.client, credential: fingerprint };
     if (existing) void existing.client.close().catch(() => undefined);
     const client = await this.connector(upstream, value);
     this.connections.set(id, { fingerprint, client });
-    return client;
+    return { client, credential: fingerprint };
   }
 
   private dropConnection(upstream: string, keyRef: string): void {
@@ -259,10 +325,12 @@ export class GatewayCore {
     if (cached && this.now() - cached.at < this.config.toolListTtlMs) return cached.tools;
 
     let lastError = "no keys configured";
-    for (const keyRef of this.keyOrder(upstream)) {
+    for (const keyRef of await this.keyOrder(upstream)) {
+      let credential: string | undefined;
       try {
-        const client = await this.connect(upstream, keyRef);
-        const listed = await client.listTools();
+        const connection = await this.connect(upstream, keyRef);
+        credential = connection.credential;
+        const listed = await connection.client.listTools();
         const tools = listed.tools.filter((tool) => toolAllowed(upstream, tool.name));
         this.toolCache.set(upstream.name, { at: this.now(), tools });
         this.upstreamErrors.delete(upstream.name);
@@ -271,7 +339,7 @@ export class GatewayCore {
         lastError = redact((error as Error).message ?? String(error), this.secrets);
         this.dropConnection(upstream.name, keyRef);
         const fault = classifyFault(lastError);
-        if (fault && keyRef) this.markKey(upstream.name, keyRef, fault);
+        if (fault && keyRef) this.markKey(upstream.name, keyRef, fault, credential);
       }
     }
     this.upstreamErrors.set(upstream.name, lastError.slice(0, 300));
@@ -307,7 +375,7 @@ export class GatewayCore {
     if (!toolAllowed(upstream, tool)) {
       return errorResult(`Tool "${name}" is not offered by this gateway (hidden by the upstream's include/exclude lists).`);
     }
-    const order = this.keyOrder(upstream);
+    const order = await this.keyOrder(upstream);
     let last: CallToolResult = errorResult(`No keys configured for upstream "${upstream.name}".`);
 
     for (let attempt = 0; attempt < order.length; attempt++) {
@@ -327,8 +395,11 @@ export class GatewayCore {
 
       let fault: KeyFault | undefined;
       let response: unknown;
+      let credential: string | undefined;
       try {
-        const client = await this.connect(upstream, keyRef);
+        const connection = await this.connect(upstream, keyRef);
+        credential = connection.credential;
+        const client = connection.client;
         entry.args = this.ledger.formatArgs(args, this.secrets);
         const result = (await client.callTool({ name: tool, arguments: args }, undefined, {
           timeout: CALL_TIMEOUT_MS,
@@ -344,6 +415,10 @@ export class GatewayCore {
           fault = classifyFault(text);
           entry.error_class = fault ?? "upstream";
           entry.error = this.ledger.formatError(text, this.secrets);
+          // errorPayload() found an error in a result the upstream flagged as
+          // successful. The ledger says failed, so the agent must see an
+          // error too, not the small JSON object as a successful result.
+          if (!result.isError) last = { ...result, isError: true };
         } else {
           entry.ok = true;
           entry.cost = extractCost(result);
@@ -364,7 +439,7 @@ export class GatewayCore {
 
       this.ledger.append(entry);
       if (entry.ok || !fault || !keyRef) return last;
-      this.markKey(upstream.name, keyRef, fault);
+      this.markKey(upstream.name, keyRef, fault, credential);
     }
 
     const tried = order.length;

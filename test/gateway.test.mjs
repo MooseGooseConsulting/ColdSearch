@@ -173,6 +173,46 @@ test("an out-of-credit key is skipped: the call succeeds on the next key and lat
   assert.equal(used[0], SECRETS["env:KEY_A"]);
 });
 
+test("a skipped key whose secret was rotated is tried again before its cooldown ends", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const secrets = { "env:KEY_A": "old-key-a", "env:KEY_B": "key-b" };
+  const used = [];
+  const behaviours = {
+    firecrawl: {
+      tools: [tool("firecrawl_scrape")],
+      call: async (keyValue) => {
+        used.push(keyValue);
+        return keyValue === "old-key-a" ? fail("Payment Required: Insufficient credits") : ok({ markdown: "# page" });
+      },
+    },
+  };
+  const config = makeConfig(dir, { firecrawl: { keys: ["env:KEY_A", "env:KEY_B"] } });
+  const clock = Date.parse("2026-11-27T00:00:00Z");
+  const core = new GatewayCore(config, {
+    ...fakeUpstreams(behaviours),
+    resolveKey: async (ref) => secrets[ref],
+    now: () => clock,
+  });
+
+  await core.callTool("firecrawl__firecrawl_scrape", { url: "https://example.com" }, ctx);
+  assert.deepEqual(used, ["old-key-a", "key-b"]);
+
+  // While the secret cache still resolves the old value, the fallback keeps working.
+  used.length = 0;
+  await core.callTool("firecrawl__firecrawl_scrape", { url: "https://example.com" }, ctx);
+  assert.deepEqual(used, ["key-b"]);
+
+  // The operator rotated the slot and the cache now resolves the funded key.
+  // Its cooldown still has hours to run; it must be tried first anyway.
+  secrets["env:KEY_A"] = "new-key-a";
+  used.length = 0;
+  const result = await core.callTool("firecrawl__firecrawl_scrape", { url: "https://example.com" }, ctx);
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(used, ["new-key-a"]);
+  assert.equal(core.status().upstreams[0].keys[0].state, "active");
+  assert.equal(readLedger(dir).at(-1).key, "env:KEY_A");
+});
+
 test("when every key is out of credit the agent gets one clear error; an ordinary upstream error is not retried on other keys", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
   let calls = 0;
@@ -483,4 +523,45 @@ components:
   } finally {
     await new Promise((resolve) => api.close(resolve));
   }
+});
+
+test("two concurrent calls on a fresh key open one upstream client", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const fake = fakeUpstreams({
+    exa: { tools: [tool("web_search_exa")], call: async () => ok({ results: [] }) },
+  });
+  const core = new GatewayCore(makeConfig(dir, { exa: { keys: ["env:KEY_A"] } }), {
+    connector: fake.connector,
+    resolveKey,
+  });
+
+  const results = await Promise.all([
+    core.callTool("exa__web_search_exa", { query: "a" }, ctx),
+    core.callTool("exa__web_search_exa", { query: "b" }, ctx),
+  ]);
+  assert.deepEqual(results.map((result) => result.isError ?? null), [null, null]);
+  assert.equal(fake.connects.length, 1, "each call opened its own upstream client");
+});
+
+test("a JSON error object returned as a successful result reaches the caller as an error", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const core = new GatewayCore(
+    makeConfig(dir, { tavily: { keys: ["env:KEY_A"] } }),
+    {
+      ...fakeUpstreams({
+        tavily: {
+          tools: [tool("tavily_search")],
+          call: async () => ok({ error: "Search failed", detail: "the upstream is unhappy" }),
+        },
+      }),
+      resolveKey,
+    }
+  );
+
+  const result = await core.callTool("tavily__tavily_search", { query: "x" }, ctx);
+  assert.equal(result.isError, true, "the agent was handed the failure as a success");
+  assert.match(result.content[0].text, /Search failed/);
+  const [entry] = readLedger(dir);
+  assert.equal(entry.ok, false);
+  assert.equal(entry.error_class, "upstream");
 });

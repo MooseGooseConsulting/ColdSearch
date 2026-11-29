@@ -32,7 +32,13 @@ Options:
 
 HTTP mode requires COLDSEARCH_GATEWAY_TOKEN when the bind address is not
 loopback; clients then send "Authorization: Bearer <token>". The dashboard's
-data (/api/) needs the token on every bind address, loopback included.
+data (/api/) needs the token on every bind address, loopback included. A
+gateway started without a token answers only requests whose Host header names
+loopback, so a web page cannot reach it by resolving its own name here.
+
+A non-loopback bind serves cleartext HTTP: the bearer token crosses the
+network unprotected on every request. Front it with TLS (an authenticated
+HTTPS endpoint); this gateway does not terminate TLS itself.
 `;
 
 interface GatewayCliOptions {
@@ -98,12 +104,43 @@ function isLoopback(host: string): boolean {
   return host === "127.0.0.1" || host === "::1" || host === "localhost";
 }
 
+/**
+ * Whether a request's `Host` header names this machine's loopback interface,
+ * with or without a port.
+ *
+ * A tokenless gateway must not answer a page that resolved its own name to
+ * loopback (DNS rebinding): such a page sends its own name here, not a
+ * loopback one. Requests that carry a token may use any name, because the
+ * token already proves who is asking.
+ */
+export function hostHeaderIsLoopback(value: string | undefined): boolean {
+  if (!value) return false;
+  const text = value.trim().toLowerCase();
+  if (text === "::1") return true; // A bare IPv6 literal, though HTTP requires brackets around one.
+  if (text.startsWith("[")) {
+    const close = text.indexOf("]");
+    if (close === -1) return false;
+    const rest = text.slice(close + 1);
+    return text.slice(0, close + 1) === "[::1]" && (rest === "" || /^:\d+$/.test(rest));
+  }
+  const name = text.replace(/:\d+$/, "");
+  return name === "127.0.0.1" || name === "localhost";
+}
+
+/** The HTTP base URL for a bind address; an IPv6 literal is bracketed so browsers can parse it. */
+export function gatewayBaseUrl(host: string, port: number): string {
+  return `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
+}
+
 function tokenMatches(header: string | undefined, token: string): boolean {
   if (!header?.startsWith("Bearer ")) return false;
   const given = Buffer.from(header.slice(7));
   const expected = Buffer.from(token);
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
+
+/** How long an HTTP MCP session may sit without a request before it is closed. */
+const SESSION_IDLE_MS = 30 * 60_000;
 
 export interface HttpGatewayOptions {
   host: string;
@@ -115,8 +152,14 @@ export interface HttpGatewayOptions {
   allowRotate?: boolean;
   /** How the key endpoints reach secrets; tests supply a stand-in. */
   keysDeps?: KeysDeps;
-  /** Where operator lines about rotation requests go. Default: stderr. */
+  /** Where operator lines about a cleartext bind, closed sessions and rotation requests go. Default: stderr. */
   note?: (message: string) => void;
+  /**
+   * Close an MCP session after this long without a request, so a client that
+   * disappears without a DELETE does not keep its transport and server alive
+   * forever. Default: 30 minutes. Tests set it short.
+   */
+  sessionIdleMs?: number;
 }
 
 /**
@@ -128,7 +171,15 @@ export interface HttpGatewayOptions {
  *
  * `/mcp` may run without a token on loopback. `/api/*` may not: started
  * without a token it refuses every request (see `refuseApiWithoutToken`),
- * and `allowRotate` without a token stops the start.
+ * and `allowRotate` without a token stops the start. A gateway started
+ * without a token also answers only requests whose `Host` names loopback, so
+ * a page that resolves its own hostname here (DNS rebinding) is refused.
+ *
+ * An MCP session with no request for `sessionIdleMs` is closed and its entry
+ * removed, so an agent that disappears without a DELETE does not hold a
+ * transport and server forever; the closure is reported through `note`. A
+ * token-protected bind on a non-loopback address warns through `note` that
+ * the token crosses the network in cleartext: TLS belongs in front.
  */
 export async function startHttpGateway(
   core: GatewayCore,
@@ -146,12 +197,43 @@ export async function startHttpGateway(
   if (options.allowRotate && !options.keys) {
     throw new Error("--allow-rotate needs a [keys] section in the config: there is no slot to rotate (see docs/components/keys.md)");
   }
+  const note = options.note ?? ((message: string) => process.stderr.write(`coldsearch gateway: ${message}\n`));
+  // There is no TLS here by design: the documented deployment fronts this
+  // gateway with an authenticated HTTPS endpoint. Say so loudly, because a
+  // public bind otherwise sends the bearer token in cleartext on every request.
+  if (options.token && !isLoopback(options.host)) {
+    note(
+      `WARNING: serving cleartext HTTP on ${options.host}: COLDSEARCH_GATEWAY_TOKEN travels unencrypted over the network on every request. ` +
+        "Put this gateway behind TLS (an authenticated HTTPS endpoint); do not expose it directly."
+    );
+  }
+  const idleMs = options.sessionIdleMs ?? SESSION_IDLE_MS;
   const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const idleTimers = new Map<string, NodeJS.Timeout>();
+  const forgetSession = (id: string): void => {
+    clearTimeout(idleTimers.get(id));
+    idleTimers.delete(id);
+    sessions.delete(id);
+  };
+  const armIdleTimer = (id: string, transport: StreamableHTTPServerTransport): void => {
+    if (sessions.get(id) !== transport) return;
+    clearTimeout(idleTimers.get(id));
+    const timer = setTimeout(() => {
+      idleTimers.delete(id);
+      if (sessions.get(id) !== transport) return;
+      sessions.delete(id);
+      const idle = idleMs >= 60_000 ? `${Math.round(idleMs / 60_000)} min` : `${idleMs} ms`;
+      note(`session ${id} closed after ${idle} idle`);
+      void transport.close().catch(() => undefined);
+    }, idleMs);
+    timer.unref();
+    idleTimers.set(id, timer);
+  };
   const api = createGatewayApi(core, {
     keys: options.keys,
     allowRotate: options.allowRotate,
     keysDeps: options.keysDeps,
-    note: options.note,
+    note,
   });
 
   const send = (res: ServerResponse, status: number, body: unknown): void => {
@@ -163,21 +245,34 @@ export async function startHttpGateway(
     const target = req.url ?? "/";
     const mark = target.indexOf("?");
     const path = mark === -1 ? target : target.slice(0, mark);
+    const isApi = path.startsWith("/api/");
+    if (path !== "/mcp" && path !== "/healthz" && path !== "/dashboard" && !isApi) {
+      send(res, 404, { error: "Not found; the MCP endpoint is /mcp and the dashboard is /dashboard" });
+      return;
+    }
+    // /api/ takes a token on every bind address, so it answers the same way
+    // whatever Host a request carries.
+    if (isApi && !options.token) {
+      refuseApiWithoutToken(res);
+      return;
+    }
+    // Everything else a tokenless gateway serves is only for loopback names:
+    // otherwise a page that resolves its own hostname here (DNS rebinding)
+    // could open MCP sessions and drive this machine's upstream keys.
+    if (!options.token && !hostHeaderIsLoopback(req.headers.host)) {
+      send(res, 403, {
+        error:
+          "This gateway was started without a token, so it answers only requests whose Host names loopback (127.0.0.1, ::1 or localhost). " +
+          "Set COLDSEARCH_GATEWAY_TOKEN to reach it under another name",
+      });
+      return;
+    }
     if (path === "/healthz") {
       send(res, 200, { ok: true });
       return;
     }
     if (path === "/dashboard") {
       serveDashboard(req, res);
-      return;
-    }
-    const isApi = path.startsWith("/api/");
-    if (path !== "/mcp" && !isApi) {
-      send(res, 404, { error: "Not found; the MCP endpoint is /mcp and the dashboard is /dashboard" });
-      return;
-    }
-    if (isApi && !options.token) {
-      refuseApiWithoutToken(res);
       return;
     }
     if (options.token && !tokenMatches(req.headers.authorization, options.token)) {
@@ -190,12 +285,15 @@ export async function startHttpGateway(
     }
 
     const sessionId = req.headers["mcp-session-id"];
-    const existing = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-    if (existing) {
+    const sessionKey = typeof sessionId === "string" ? sessionId : undefined;
+    const existing = sessionKey ? sessions.get(sessionKey) : undefined;
+    if (existing && sessionKey) {
       await existing.handleRequest(req, res);
+      // Requests are the only activity a session has: push its idle deadline out.
+      armIdleTimer(sessionKey, existing);
       return;
     }
-    if (typeof sessionId === "string") {
+    if (sessionKey) {
       send(res, 404, { jsonrpc: "2.0", error: { code: -32001, message: "Unknown session; reconnect" }, id: null });
       return;
     }
@@ -208,10 +306,12 @@ export async function startHttpGateway(
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
         sessions.set(id, transport);
+        armIdleTimer(id, transport);
       },
     });
     transport.onclose = () => {
-      if (transport.sessionId) sessions.delete(transport.sessionId);
+      const id = transport.sessionId;
+      if (id) forgetSession(id);
     };
     await createGatewayServer(core, skills).connect(transport);
     await transport.handleRequest(req, res);
@@ -259,7 +359,7 @@ export async function runGatewayCli(args: string[]): Promise<void> {
       keys,
       allowRotate: options.allowRotate,
     });
-    const base = `http://${options.host}:${options.port}`;
+    const base = gatewayBaseUrl(options.host, options.port);
     note(`listening on ${base}/mcp${token ? " (bearer token required)" : ""}; ${summary}`);
     note(
       `dashboard at ${base}/dashboard; key pools ${keys ? keys.providers.map((item) => item.provider).join(", ") : "not configured"}; ` +

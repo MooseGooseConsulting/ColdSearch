@@ -29,7 +29,9 @@ const STYLE = `
   --muted: #6f6d68;
   --line: #e1e0d9;
   --line-strong: #c3c2b7;
-  --accent: #2a78d6;
+  --accent: #1f68c0;
+  /* Foreground on --accent surfaces: white here gives 5.53:1 on #1f68c0. */
+  --accent-ink: #ffffff;
   --good: #0ca30c;
   --warning: #fab219;
   --critical: #d03b3b;
@@ -46,6 +48,8 @@ const STYLE = `
     --line: #2c2c2a;
     --line-strong: #383835;
     --accent: #3987e5;
+    /* The dark accent is bright, so its foreground is the dark ink: 5.41:1. */
+    --accent-ink: #0b0b0b;
     --critical: #e66767;
     --wash: rgba(255, 255, 255, 0.05);
   }
@@ -103,7 +107,7 @@ button, input, select { font: inherit; color: inherit; }
 button, select { background: var(--surface); border: 1px solid var(--line-strong); border-radius: 5px; padding: 3px 10px; cursor: pointer; }
 button:hover:not(:disabled) { background: var(--wash); }
 button:disabled { opacity: 0.55; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
 button.link { border: 0; background: none; padding: 0; text-align: left; font-variant-numeric: tabular-nums; }
 button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
@@ -133,7 +137,7 @@ const SCRIPT = `
   var memoryToken = "";
   var state = {
     status: null, ledger: null, keys: null, keysNote: "", keysLoading: false,
-    rotateEnabled: false, rotate: {}, openCalls: {}, filter: ""
+    rotateEnabled: false, rotate: Object.create(null), openCalls: Object.create(null), filter: ""
   };
 
   function byId(id) { return document.getElementById(id); }
@@ -256,19 +260,39 @@ const SCRIPT = `
   // --- loading -------------------------------------------------------------
 
   function loadActivity() {
-    return Promise.all([
+    // The totals and the recent calls load independently: a ledger that
+    // cannot be read must not hide the upstream and key states the status
+    // call just returned.
+    return Promise.allSettled([
       api("/api/status").then(needOk),
       api("/api/ledger?since=24h&limit=200").then(needOk)
-    ]).then(function (results) {
-      state.status = results[0];
-      state.ledger = results[1];
+    ]).then(function (parts) {
+      var status = parts[0];
+      var ledger = parts[1];
+      if (status.status === "rejected" && status.reason instanceof AuthRequired) throw status.reason;
+      if (ledger.status === "rejected" && ledger.reason instanceof AuthRequired) throw ledger.reason;
+
+      if (status.status === "fulfilled") state.status = status.value;
+      if (ledger.status === "fulfilled") state.ledger = ledger.value;
       showApp();
-      alertText(state.status.ledger_error
-        ? "The totals under Upstreams are missing, not zero: " + state.status.ledger_error + "."
-        : "");
-      renderTop();
-      renderUpstreams();
-      renderCalls();
+
+      var notes = [];
+      if (status.status === "fulfilled" && status.value.ledger_error) {
+        notes.push("The totals under Upstreams are missing, not zero: " + status.value.ledger_error + ".");
+      }
+      if (status.status === "rejected") {
+        notes.push("Gateway status could not be loaded (" + ((status.reason && status.reason.message) || "unknown error") + ").");
+      }
+      if (ledger.status === "rejected") {
+        var why = (ledger.reason && ledger.reason.message) || "unknown error";
+        notes.push("Recent calls could not be loaded (" + why + ").");
+        // Nothing to keep from an earlier load: say so in the calls section too.
+        if (!state.ledger) replace(byId("calls-body"), el("p", { class: "note" }, "Recent calls could not be loaded (" + why + ")."));
+      }
+      alertText(notes.join(" "));
+
+      if (state.status) { renderTop(); renderUpstreams(); }
+      if (state.ledger) renderCalls();
     }).catch(function (error) {
       if (error instanceof AuthRequired) throw error;
       showApp();
@@ -487,15 +511,18 @@ const SCRIPT = `
 
   // --- upstreams -----------------------------------------------------------
 
+  // Ledger rows name upstreams and keys, so the indexes have no prototype:
+  // an upstream called "constructor" must be a row, not Object's constructor.
   function blank() { return { calls: 0, errors: 0, quota_errors: 0, usd: 0, credits: 0 }; }
   function add(total, row) {
     total.calls += row.calls; total.errors += row.errors; total.quota_errors += row.quota_errors;
     total.usd += row.usd; total.credits += row.credits;
   }
+  function groupTotals() { return { total: blank(), keys: Object.create(null) }; }
   function index(rows) {
-    var out = {};
+    var out = Object.create(null);
     (rows || []).forEach(function (row) {
-      if (!out[row.upstream]) out[row.upstream] = { total: blank(), keys: {} };
+      if (!out[row.upstream]) out[row.upstream] = groupTotals();
       add(out[row.upstream].total, row);
       out[row.upstream].keys[row.key] = row;
     });
@@ -523,11 +550,11 @@ const SCRIPT = `
     var day = index(status.last_24h);
     var week = index(status.last_7d);
     var rows = [];
-    var seen = {};
+    var seen = Object.create(null);
     function group(name, tools, error, keys, configured) {
       seen[name] = true;
-      var d = day[name] || { total: blank(), keys: {} };
-      var w = week[name] || { total: blank(), keys: {} };
+      var d = day[name] || groupTotals();
+      var w = week[name] || groupTotals();
       var groupState = !configured ? "not in the config now"
         : error ? [el("span", { class: "dot error" }), "error: " + error]
         : tools === null ? "tools not listed yet" : fmt(tools) + " tools";
@@ -535,7 +562,7 @@ const SCRIPT = `
         el("td", null, name),
         el("td", { class: "wrap" + (configured ? "" : " muted") }, groupState),
         figures(d.total, true), figures(w.total, true)));
-      var listed = {};
+      var listed = Object.create(null);
       keys.forEach(function (key) {
         listed[key.key] = true;
         rows.push(el("tr", { class: "key-row" },
@@ -578,7 +605,8 @@ const SCRIPT = `
     return entry.attempt > 1 ? text + " · attempt " + entry.attempt : text;
   }
   function haystack(entry) {
-    return [entry.ts, clock(entry.ts), entry.client, entry.upstream, entry.tool, entry.key, resultText(entry), entry.error, entry.args, entry.session]
+    return [entry.ts, clock(entry.ts), entry.client, entry.upstream, entry.tool, entry.key, resultText(entry),
+      duration(entry.duration_ms), entry.cost ? cost(entry.cost.usd, entry.cost.credits) : "", entry.error, entry.args, entry.session]
       .join(" ").toLowerCase();
   }
   function detail(entry) {

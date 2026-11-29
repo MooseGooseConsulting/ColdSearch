@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import {
+  DASHBOARD_HTML,
   GatewayCore,
   collectKeyStatus,
   parseGatewayArgs,
@@ -14,6 +15,7 @@ import {
   resolveKeysConfig,
   startHttpGateway,
 } from "../dist/index.js";
+import { gatewayBaseUrl, hostHeaderIsLoopback } from "../dist/gateway/run.js";
 
 const TOKEN = "gateway-token-for-tests";
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -44,6 +46,20 @@ function tempDir() {
   const dir = mkdtempSync(path.join(tmpdir(), "cs-dash-"));
   tempDirs.push(dir);
   return dir;
+}
+
+/** WCAG relative luminance of a #rrggbb color. */
+function luminance(hex) {
+  const channels = [1, 3, 5]
+    .map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
+    .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+/** WCAG contrast ratio of two #rrggbb colors. */
+function contrastRatio(a, b) {
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high + 0.05) / (low + 0.05);
 }
 
 /** A stand-in for Firecrawl's usage endpoint: answers by bearer key, 401 for a key it does not know. */
@@ -137,7 +153,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 /** One request with exactly the headers given, `Host` included, which `fetch` would not let a caller choose. */
-function rawRequest(base, route, { method = "GET", headers = {} } = {}) {
+function rawRequest(base, route, { method = "GET", headers = {}, body } = {}) {
   return new Promise((resolve, reject) => {
     const req = request(base + route, { method, headers }, (res) => {
       const chunks = [];
@@ -145,7 +161,7 @@ function rawRequest(base, route, { method = "GET", headers = {} } = {}) {
       res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
     });
     req.on("error", reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -719,6 +735,198 @@ test("the Upstreams table does not call a key or upstream missing from the confi
     assert.match(rows.searx, /tools/);
     assert.equal(page.alert.hidden, true);
     assert.equal(page.app.hidden, false);
+  } finally {
+    await stop();
+  }
+});
+
+test("a tokenless gateway answers only a loopback Host, and a token opens any name", async () => {
+  const dir = tempDir();
+  const core = makeCore(dir);
+  await core.callTool("exa__search", { query: "a-private-query" }, { session: "s1", client: "test/1.0" });
+  const tokenless = await serve(core, { token: undefined });
+  const port = new URL(tokenless.base).port;
+  try {
+    // A page that resolved its own hostname to 127.0.0.1 sends that name as Host.
+    for (const route of ["/mcp", "/dashboard", "/healthz"]) {
+      const response = await rawRequest(tokenless.base, route, { headers: { Host: `attacker.example:${port}` } });
+      const who = `${route} under a rebinding Host`;
+      assert.equal(response.status, 403, who);
+      assert.match(JSON.parse(response.text).error, /loopback/, who);
+      for (const text of ["a-private-query", "EXA_KEY_A"]) assert.ok(!response.text.includes(text), `${who} returned ${text}`);
+    }
+    // A loopback name still reaches everything a tokenless gateway serves.
+    assert.equal((await rawRequest(tokenless.base, "/healthz", { headers: { Host: `127.0.0.1:${port}` } })).status, 200);
+    assert.equal((await rawRequest(tokenless.base, "/dashboard", { headers: { Host: `localhost:${port}` } })).status, 200);
+    assert.equal((await rawRequest(tokenless.base, "/mcp", { headers: { Host: `[::1]:${port}` } })).status, 400);
+  } finally {
+    await tokenless.stop();
+  }
+
+  // With a token, the token is the gate: a name that is not loopback is still served.
+  const withToken = await serve(core);
+  try {
+    const named = new URL(withToken.base).port;
+    const response = await rawRequest(withToken.base, "/api/status", { headers: { ...AUTH, Host: `attacker.example:${named}` } });
+    assert.equal(response.status, 200);
+    assert.match(response.text, /"upstreams"/);
+  } finally {
+    await withToken.stop();
+  }
+});
+
+test("the base URL printed for a bind address brackets an IPv6 literal", () => {
+  assert.equal(gatewayBaseUrl("::1", 8787), "http://[::1]:8787");
+  assert.equal(gatewayBaseUrl("127.0.0.1", 8787), "http://127.0.0.1:8787");
+  assert.equal(gatewayBaseUrl("localhost", 8787), "http://localhost:8787");
+
+  for (const value of ["127.0.0.1", "127.0.0.1:8787", "localhost:8787", "[::1]:8787", "::1"]) {
+    assert.equal(hostHeaderIsLoopback(value), true, `Host ${value}`);
+  }
+  for (const value of ["attacker.example:8787", "127.0.0.1.attacker.example:8787", "0.0.0.0:8787", "[::1]attacker.example:8787", "", undefined]) {
+    assert.equal(hostHeaderIsLoopback(value), false, `Host ${value}`);
+  }
+});
+
+test("an upstream named constructor renders in the activity tables, with and without calls", async () => {
+  const dir = tempDir();
+  const core = makeCore(dir, { constructor: { url: "http://127.0.0.1:9/mcp", keys: ["env:CONSTRUCTOR_KEY"] } });
+  const { base, stop } = await serve(core);
+  try {
+    const page = await openPage(base, TOKEN);
+    await until(() => page["upstreams-body"].all("tr").length > 2, "the Upstreams table");
+    const cells = () => page["upstreams-body"].all("tr").map((row) => row.all("td").map((cell) => cell.textContent));
+    assert.ok(cells().some((row) => row[0] === "constructor"), "the configured upstream is not in the Upstreams table");
+    assert.equal(page.alert.hidden, true);
+    assert.equal(page.app.hidden, false);
+
+    // With a recorded call the usage index must take the name as a row, not as Object's constructor.
+    await core.callTool("constructor__search", { query: "q" }, { session: "s1", client: "test/1.0" });
+    page.refresh.listeners.click[0]();
+    await until(() => cells().some((row) => row[0] === "constructor" && row[2] === "1"), "the upstream's call count");
+    assert.equal(page.alert.hidden, true);
+
+    // A ledger key that is a prototype name is a key row, not an inherited flag.
+    writeFileSync(path.join(dir, "ledger.jsonl"), JSON.stringify(entry(MINUTE, { upstream: "constructor", key: "constructor" })) + "\n", { flag: "a" });
+    page.refresh.listeners.click[0]();
+    await until(() => cells().some((row) => row[0] === "constructor" && row[1] === "not in the config now"), "the key row");
+    assert.equal(page.alert.hidden, true);
+    assert.match(page["calls-count"].textContent, /2 of 2 shown/);
+  } finally {
+    await stop();
+  }
+});
+
+test("the recent-call filter matches the duration and cost it shows", async () => {
+  const dir = tempDir();
+  const core = makeCore(dir);
+  writeFileSync(path.join(dir, "ledger.jsonl"), JSON.stringify(entry(MINUTE, { duration_ms: 1234, cost: { usd: 0.02, credits: 3 } })) + "\n");
+  const { base, stop } = await serve(core);
+  try {
+    const page = await openPage(base, TOKEN);
+    await until(() => page["calls-body"].all("tr").length > 1, "the recent-call row");
+    const filter = (value) => page.filter.listeners.input[0]({ target: { value } });
+    for (const query of ["1.23 s", "$0.02", "3 cr"]) {
+      filter(query);
+      assert.match(page["calls-count"].textContent, /^1 of 1 shown/, `filter "${query}"`);
+    }
+    filter("no such call");
+    assert.match(page["calls-count"].textContent, /^0 of 1 shown/);
+    assert.match(page["calls-body"].textContent, /No call matches the filter/);
+  } finally {
+    await stop();
+  }
+});
+
+test("a cleartext non-loopback bind warns that the bearer token travels exposed", async () => {
+  const dir = tempDir();
+  const core = makeCore(dir);
+  const warned = [];
+  // serve() still builds its URL from 127.0.0.1; the bind itself is what the warning reads.
+  const exposed = await serve(core, { host: "0.0.0.0", note: (message) => warned.push(message) });
+  try {
+    assert.equal(warned.length, 1, "the cleartext bind said nothing else");
+    assert.match(warned[0], /WARNING/);
+    assert.match(warned[0], /cleartext/i);
+    assert.match(warned[0], /COLDSEARCH_GATEWAY_TOKEN/);
+    assert.match(warned[0], /TLS/);
+  } finally {
+    await exposed.stop();
+  }
+
+  const quiet = [];
+  const loopback = await serve(core, { note: (message) => quiet.push(message) });
+  try {
+    assert.deepEqual(quiet, [], "a loopback bind warned about cleartext");
+  } finally {
+    await loopback.stop();
+  }
+});
+
+test("an MCP session with no requests is closed and logged, and its entry is gone", async () => {
+  const dir = tempDir();
+  const notes = [];
+  const core = makeCore(dir);
+  const { base, stop } = await serve(core, { sessionIdleMs: 120, note: (message) => notes.push(message) });
+  try {
+    const init = await rawRequest(base, "/mcp", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "idle-test", version: "1.0" } },
+      }),
+    });
+    const sessionId = init.headers["mcp-session-id"];
+    assert.equal(typeof sessionId, "string", "the gateway did not open a session");
+
+    // The client now holds the session open and sends nothing more.
+    await until(() => notes.some((message) => message.includes(sessionId)), "the idle-timeout line");
+    assert.match(notes.find((message) => message.includes(sessionId)), /closed after 120 ms idle/);
+
+    // The entry is gone: naming it now is an unknown session, not a live one.
+    const probe = await rawRequest(base, "/mcp", {
+      method: "POST",
+      headers: { ...AUTH, "Content-Type": "application/json", Accept: "application/json, text/event-stream", "mcp-session-id": sessionId },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    assert.equal(probe.status, 404);
+    assert.match(probe.text, /Unknown session/);
+  } finally {
+    await stop();
+  }
+});
+
+test("the accent and its foreground meet 4.5:1 in both color schemes", () => {
+  const style = DASHBOARD_HTML.slice(DASHBOARD_HTML.indexOf("<style>") + 7, DASHBOARD_HTML.indexOf("</style>"));
+  assert.match(style, /button\.primary \{[^}]*color: var\(--accent-ink\)/, "the primary button does not use the accent foreground");
+  for (const [scheme, css] of [["light", style.slice(0, style.indexOf("@media"))], ["dark", style.slice(style.indexOf("@media"))]]) {
+    const accent = css.match(/--accent:\s*(#[0-9a-f]{6})/i)[1];
+    const ink = css.match(/--accent-ink:\s*(#[0-9a-f]{6})/i)[1];
+    const ratio = contrastRatio(accent, ink);
+    assert.ok(ratio >= 4.5, `${scheme}: ${ink} on ${accent} is ${ratio.toFixed(2)}:1`);
+  }
+});
+
+test("an unreadable ledger still renders the upstream key states and names the ledger error", async () => {
+  const dir = tempDir();
+  const core = makeCore(dir);
+  // A directory where the ledger file should be: every read fails, like an
+  // unreadable or corrupt ledger.
+  mkdirSync(path.join(dir, "ledger.jsonl"));
+  const { base, stop } = await serve(core);
+  try {
+    const page = await openPage(base, TOKEN);
+    await until(() => page["upstreams-body"].all("tr").length > 2, "the Upstreams table");
+    const rows = page["upstreams-body"].all("tr").map((row) => row.all("td").map((cell) => cell.textContent)).filter((cells) => cells.length);
+    assert.ok(rows.some((cells) => cells[0] === "env:EXA_KEY_A" && cells[1] === "active"), "the key states were not rendered");
+    assert.match(page.alert.textContent, /missing, not zero/);
+    assert.match(page.alert.textContent, /Recent calls could not be loaded/);
+    assert.match(page["calls-body"].textContent, /Recent calls could not be loaded/);
+    assert.equal(page.app.hidden, false);
+    assert.equal(page.gate.hidden, true);
   } finally {
     await stop();
   }
