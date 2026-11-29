@@ -438,9 +438,10 @@ export class GatewayCore {
    * Forward one tool call. The upstream's argument pins are applied first, so
    * the ledger and the upstream both see the arguments as sent. Tries keys in
    * order; an out-of-credit or rejected key is marked and the next one is
-   * tried. Any other failure is returned to the agent as the upstream
-   * reported it, with resolved key values replaced by `[redacted]` as they
-   * are in every result. Every attempt is one ledger line.
+   * tried, and so is a key whose connection cannot be established. A failure
+   * the upstream reports for a call that was made is returned to the agent as
+   * it is, with resolved key values replaced by `[redacted]` as they are in
+   * every result. Every attempt is one ledger line.
    */
   async callTool(name: string, args: Record<string, unknown> | undefined, context: CallContext): Promise<CallToolResult> {
     const split = name.indexOf(NAME_SEPARATOR);
@@ -459,6 +460,7 @@ export class GatewayCore {
     const sent = pinned.args;
     const order = this.keyOrder(upstream);
     let last: CallToolResult = errorResult(`No keys configured for upstream "${upstream.name}".`);
+    let unclassified = false;
 
     for (let attempt = 0; attempt < order.length; attempt++) {
       const keyRef = order[attempt];
@@ -476,9 +478,11 @@ export class GatewayCore {
       };
 
       let fault: KeyFault | undefined;
+      let connected = false;
       let response: unknown;
       try {
         const client = await this.connect(upstream, keyRef);
+        connected = true;
         entry.args = this.ledger.formatArgs(sent, this.secrets);
         // An upstream can echo the key it was sent (in an error message, a
         // request URL, a dump of request headers). The agent never gets it.
@@ -518,15 +522,19 @@ export class GatewayCore {
       entry.payload = this.ledger.writePayload(entry, { name: tool, arguments: sent }, response, this.secrets);
 
       this.ledger.append(entry);
-      if (entry.ok || !fault || !keyRef) return withNotes(last, pinned.notes);
-      this.markKey(upstream.name, keyRef, fault);
+      // A key whose connection could not be established is not this call's
+      // fault, so the next key is tried, as discovery does. A failure the
+      // upstream reported for a call that was made is returned as it is.
+      if (entry.ok || (!fault && connected) || !keyRef) return withNotes(last, pinned.notes);
+      if (fault) this.markKey(upstream.name, keyRef, fault);
+      else unclassified = true;
     }
 
     const tried = order.length;
     const detail = resultText(last);
     return withNotes(
       errorResult(
-        `${upstream.name}: all ${tried} configured key${tried === 1 ? "" : "s"} failed (out of credit or rejected). Last error: ${detail}`
+        `${upstream.name}: all ${tried} configured key${tried === 1 ? "" : "s"} failed${unclassified ? "" : " (out of credit or rejected)"}. Last error: ${detail}`
       ),
       pinned.notes
     );

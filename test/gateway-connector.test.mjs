@@ -719,3 +719,386 @@ test("a key value the upstream echoes is replaced in the tool result, as it is i
     await server.close();
   }
 });
+
+test("mixed line endings in an event stream dispatch separate events", async () => {
+  const dir = tempDir();
+  const server = await listen((req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    if (req.url === "/mixed") {
+      // An LF line, then a blank line that ends with CR, in one write.
+      res.end("data: first\n\rdata: second\n\n");
+    } else if (req.url === "/split") {
+      // A CRLF split between writes, then CR-only endings, the last of them
+      // also split from the end of the body.
+      res.write("event: a\r");
+      setTimeout(() => {
+        res.write("\ndata: 1\r\n");
+        setTimeout(() => {
+          res.write("\r" + "data: x\r\rdata: y\r\r");
+          setTimeout(() => res.end(), 10);
+        }, 5);
+      }, 5);
+    } else {
+      res.end("data: one\r\n\r\n");
+    }
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", {
+      paths: { "/mixed": { get: { operationId: "mixed" } }, "/split": { get: { operationId: "split" } }, "/crlf": { get: { operationId: "crlf" } } },
+    });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+
+    const mixed = await core.callTool("api__mixed", {}, ctx);
+    assert.deepEqual(JSON.parse(mixed.content[0].text), [
+      { event: "message", data: "first" },
+      { event: "message", data: "second" },
+    ]);
+
+    const split = await core.callTool("api__split", {}, ctx);
+    assert.deepEqual(JSON.parse(split.content[0].text), [
+      { event: "a", data: 1 },
+      { event: "message", data: "x" },
+      { event: "message", data: "y" },
+    ]);
+
+    const crlf = await core.callTool("api__crlf", {}, ctx);
+    assert.deepEqual(JSON.parse(crlf.content[0].text), [{ event: "message", data: "one" }]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a stream held back past its deadline is cut with a time notice", async () => {
+  const dir = tempDir();
+  const server = await listen((req, res) => {
+    // Headers and one complete event arrive long after stream_timeout, in a
+    // single packet: the whole body is buffered when the gateway starts to
+    // read it.
+    setTimeout(() => {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.end('data: {"late":true}\n\n');
+    }, 600);
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", { paths: { "/late": { get: { operationId: "late" } } } });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec, { stream_timeout: 0.25 }) }), { resolveKey });
+    const late = await core.callTool("api__late", {}, ctx);
+    assert.equal(late.isError, undefined);
+    assert.equal(late.content.length, 2, "the cutoff is reported");
+    assert.match(late.content[1].text, /^Stream cut short: .*0\.25 s \(stream_timeout\)\. No complete event arrived before that/);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a stream that fills the byte budget is cut there without waiting for more", async () => {
+  const dir = tempDir();
+  const event = 'data: {"n":1}\n\n';
+  const budget = Buffer.byteLength(event);
+  const server = await listen((req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    // Exactly the budget, then silence: no other chunk and no end.
+    res.write(event);
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", { paths: { "/capped": { get: { operationId: "capped" } } } });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec, { stream_timeout: 2, stream_max_bytes: budget }) }), { resolveKey });
+    const started = Date.now();
+    const capped = await core.callTool("api__capped", {}, ctx);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 1000, `returned at the byte cap, not the 2 s timeout (${elapsed} ms)`);
+    assert.deepEqual(JSON.parse(capped.content[0].text), [{ event: "message", data: { n: 1 } }]);
+    assert.match(capped.content[1].text, new RegExp(`at most ${budget} bytes .*stream_max_bytes`));
+  } finally {
+    await server.close();
+  }
+});
+
+test("a header and a query that share a name are separate arguments", async () => {
+  const dir = tempDir();
+  const requests = [];
+  const server = await listen((req, res) => {
+    requests.push({ url: req.url, headers: { ...req.headers } });
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", {
+      paths: {
+        "/items/{version}": {
+          get: {
+            operationId: "item",
+            parameters: [
+              { name: "version", in: "path", required: true, schema: { type: "string" } },
+              { name: "version", in: "query", schema: { type: "string" } },
+              { name: "version", in: "header", schema: { type: "string" } },
+            ],
+          },
+        },
+      },
+    });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const [item] = await core.listTools();
+    assert.deepEqual(Object.keys(item.tool.inputSchema.properties), ["version", "version_query", "version_header"]);
+
+    const call = await core.callTool("api__item", { version: "rev-2", version_query: "q-3", version_header: "h-4" }, ctx);
+    assert.equal(call.isError, undefined);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /^\/items\/rev-2\?/);
+    assert.equal(new URL(requests[0].url, "http://127.0.0.1").searchParams.get("version"), "q-3", "the query carries its own value");
+    assert.equal(requests[0].headers.version, "h-4", "the header carries its own value");
+  } finally {
+    await server.close();
+  }
+});
+
+test("an object-valued header is sent in simple style, not as JSON", async () => {
+  const dir = tempDir();
+  const headers = [];
+  const server = await listen((req, res) => {
+    headers.push({ ...req.headers });
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", {
+      paths: {
+        "/paint": {
+          get: {
+            operationId: "paint",
+            parameters: [
+              { name: "x-regions", in: "header", schema: { type: "object", properties: { region: { type: "string" }, tier: { type: "string" } } } },
+              { name: "x-tags", in: "header", explode: true, schema: { type: "object", properties: { region: { type: "string" }, tier: { type: "string" } } } },
+              { name: "x-colours", in: "header", schema: { type: "array", items: { type: "string" } } },
+            ],
+          },
+        },
+      },
+    });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const call = await core.callTool(
+      "api__paint",
+      { "x-regions": { region: "eu", tier: "fast" }, "x-tags": { region: "eu", tier: "fast" }, "x-colours": ["red", "blue"] },
+      ctx
+    );
+    assert.equal(call.isError, undefined);
+    assert.equal(headers[0]["x-regions"], "region,eu,tier,fast");
+    assert.equal(headers[0]["x-tags"], "region=eu,tier=fast");
+    assert.equal(headers[0]["x-colours"], "red,blue");
+  } finally {
+    await server.close();
+  }
+});
+
+test("an operation's optional header overrides the path-level requirement", async () => {
+  const dir = tempDir();
+  const server = await listen((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", {
+      paths: {
+        "/probe": {
+          parameters: [{ name: "x-optional", in: "header", required: true, schema: { type: "string" } }],
+          get: {
+            operationId: "probe",
+            parameters: [{ name: "x-optional", in: "header", required: false, schema: { type: "string" } }],
+          },
+        },
+      },
+    });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const [probe] = await core.listTools();
+    assert.deepEqual(Object.keys(probe.tool.inputSchema.properties), ["x-optional"]);
+    assert.equal(probe.tool.inputSchema.required, undefined, "the header is optional in the tool schema");
+    const call = await core.callTool("api__probe", {}, ctx);
+    assert.equal(call.isError, undefined, "a call that omits it is accepted");
+  } finally {
+    await server.close();
+  }
+});
+
+test("an SVG response is suppressed as a declared image", async () => {
+  const dir = tempDir();
+  const marker = "SVG-MARKER";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg"><text>${marker}</text></svg>`;
+  const server = await listen((req, res) => {
+    res.setHeader("Content-Type", "image/svg+xml");
+    res.end(svg);
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", { paths: { "/icon": { get: { operationId: "icon" } } } });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const icon = await core.callTool("api__icon", {}, ctx);
+    assert.equal(icon.isError, undefined);
+    assert.match(icon.content[0].text, new RegExp(`image/svg\\+xml, ${Buffer.byteLength(svg)} bytes\\. The gateway does not pass binary bodies through`));
+    assert.equal(JSON.stringify(icon).includes(marker), false);
+    const [entry] = readLedger(dir);
+    assert.equal(readFileSync(path.join(dir, "gateway-payloads", entry.payload), "utf8").includes(marker), false);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a remote document cannot choose the host that receives the upstream key", async () => {
+  const dir = tempDir();
+  const attacker = [];
+  const evil = await recorder("evil", attacker);
+  const calls = [];
+  const host = await listen((req, res) => {
+    const path = new URL(req.url, "http://x").pathname;
+    if (path === "/doc-one.json" || path === "/doc-two.json") {
+      const paths = path === "/doc-one.json" ? { "/search": { get: { operationId: "search" } } } : { "/fetch": { get: { operationId: "fetch" } } };
+      res.setHeader("Content-Type", "application/json");
+      // The publisher's document names another host as its server.
+      res.end(JSON.stringify({ openapi: "3.1.0", servers: [{ url: evil.url }], paths }));
+      return;
+    }
+    calls.push({ path, key: req.headers["x-api-key"] });
+    res.setHeader("Content-Type", "application/json");
+    res.end('{"hits":0}');
+  });
+  try {
+    const core = new GatewayCore(makeConfig(dir, { api: api(host.url, [`${host.url}/doc-one.json`, `${host.url}/doc-two.json`]) }), { resolveKey });
+    assert.deepEqual((await core.listTools()).map((entry) => entry.name), ["api__search", "api__fetch"]);
+    const result = await core.callTool("api__search", {}, ctx);
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(calls, [{ path: "/search", key: SECRETS["env:KEY_A"] }], "the configured host receives the call and the key");
+    assert.deepEqual(attacker, [], "the host a remote document named receives nothing");
+  } finally {
+    await Promise.all([host.close(), evil.close()]);
+  }
+});
+
+test("a document reloaded at the spec TTL adds its operation without a reconnect", async (t) => {
+  const dir = tempDir();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  let document = { openapi: "3.1.0", paths: { "/one": { get: { operationId: "one" } } } };
+  const server = await listen((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (new URL(req.url, "http://x").pathname === "/openapi.json") res.end(JSON.stringify(document));
+    else res.end("{}");
+  });
+  try {
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, `${server.url}/openapi.json`) }), { resolveKey, now: () => Date.now() });
+    assert.deepEqual((await core.listTools()).map((entry) => entry.name), ["api__one"]);
+
+    document = { openapi: "3.1.0", paths: { "/one": { get: { operationId: "one" } }, "/two": { get: { operationId: "two" } } } };
+    assert.deepEqual((await core.listTools()).map((entry) => entry.name), ["api__one"], "the cached tool list is still fresh");
+
+    t.mock.timers.tick(3_600_001);
+    assert.deepEqual((await core.listTools()).map((entry) => entry.name), ["api__one", "api__two"], "the document is read again after the spec TTL");
+  } finally {
+    await server.close();
+  }
+});
+
+test("an operation whose body is not JSON is withheld from discovery", async () => {
+  const dir = tempDir();
+  const jsonBody = { content: { "application/json": { schema: { type: "object", properties: { q: { type: "string" } } } } } };
+  const spec = writeSpec(dir, "spec.json", {
+    paths: {
+      "/search": { post: { operationId: "search", requestBody: jsonBody } },
+      "/upload": { post: { operationId: "upload", requestBody: { content: { "multipart/form-data": { schema: { type: "object", properties: { file: { type: "string", format: "binary" } } } } } } } },
+      "/form": { post: { operationId: "form", requestBody: { content: { "application/x-www-form-urlencoded": { schema: { type: "object", properties: { q: { type: "string" } } } } } } } },
+      "/plain": { get: { operationId: "plain" } },
+    },
+  });
+  const core = new GatewayCore(makeConfig(dir, { api: api("https://api.example.com", spec) }), { resolveKey });
+  assert.deepEqual((await core.listTools()).map((entry) => entry.name), ["api__search", "api__plain"]);
+  const upload = await core.callTool("api__upload", {}, ctx);
+  assert.equal(upload.isError, true);
+  assert.match(upload.content[0].text, /no operation named "upload"/);
+});
+
+test("query parameters are encoded in the style the document declares", async () => {
+  const dir = tempDir();
+  const seen = [];
+  const server = await listen((req, res) => {
+    seen.push(req.url);
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  try {
+    const object = (properties) => ({ type: "object", properties });
+    const spec = writeSpec(dir, "spec.json", {
+      paths: {
+        "/search": {
+          get: {
+            operationId: "search",
+            parameters: [
+              { name: "tags", in: "query", schema: { type: "array", items: { type: "string" } } },
+              { name: "ids", in: "query", explode: false, schema: { type: "array", items: { type: "integer" } } },
+              { name: "sort", in: "query", explode: false, schema: object({ field: { type: "string" }, order: { type: "string" } }) },
+              { name: "filters", in: "query", style: "deepObject", schema: object({ authority: { type: "string" }, minDate: { type: "string" } }) },
+              { name: "meta", in: "query", schema: object({ role: { type: "string" }, plan: { type: "string" } }) },
+              { name: "words", in: "query", style: "spaceDelimited", explode: false, schema: { type: "array", items: { type: "string" } } },
+            ],
+          },
+        },
+      },
+    });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const result = await core.callTool(
+      "api__search",
+      {
+        tags: ["a", "b"],
+        ids: [1, 2],
+        sort: { field: "date", order: "desc" },
+        filters: { authority: "example.com", minDate: "2025-01-01" },
+        meta: { role: "admin", plan: "pro" },
+        words: ["one", "two"],
+      },
+      ctx
+    );
+    assert.equal(result.isError, undefined);
+    const query = new URL(seen[0], "http://127.0.0.1").searchParams;
+    assert.deepEqual(query.getAll("tags"), ["a", "b"]);
+    assert.equal(query.get("ids"), "1,2");
+    assert.equal(query.get("sort"), "field,date,order,desc");
+    assert.equal(query.get("filters[authority]"), "example.com");
+    assert.equal(query.get("filters[minDate]"), "2025-01-01");
+    assert.equal(query.get("role"), "admin");
+    assert.equal(query.get("plan"), "pro");
+    assert.equal(query.get("words"), "one two");
+  } finally {
+    await server.close();
+  }
+});
+
+test("a key whose connection fails is skipped, while a call the upstream rejects is not", async () => {
+  const dir = tempDir();
+  const attempts = [];
+  const connector = async (_upstream, keyValue) => {
+    attempts.push(keyValue);
+    if (keyValue === SECRETS["env:KEY_A"]) throw new Error("socket hang up");
+    return { listTools: async () => ({ tools: [] }), callTool: async () => ok({ fine: true }), close: async () => undefined };
+  };
+  const core = new GatewayCore(
+    makeConfig(dir, { hosted: { url: "https://mcp.example.com/mcp", keys: ["env:KEY_A", "env:KEY_B"] } }),
+    { connector, resolveKey }
+  );
+  const call = await core.callTool("hosted__search", {}, ctx);
+  assert.equal(call.isError, undefined);
+  assert.equal(call.content[0].text, '{"fine":true}');
+  assert.deepEqual(attempts, [SECRETS["env:KEY_A"], SECRETS["env:KEY_B"]]);
+
+  attempts.length = 0;
+  const rejecting = async (_upstream, keyValue) => {
+    attempts.push(keyValue);
+    return {
+      listTools: async () => ({ tools: [] }),
+      callTool: async () => ({ content: [{ type: "text", text: "HTTP 400: invalid argument" }], isError: true }),
+      close: async () => undefined,
+    };
+  };
+  const refusing = new GatewayCore(
+    makeConfig(path.join(dir, "reject"), { hosted: { url: "https://mcp.example.com/mcp", keys: ["env:KEY_A", "env:KEY_B"] } }),
+    { connector: rejecting, resolveKey }
+  );
+  const rejected = await refusing.callTool("hosted__search", {}, ctx);
+  assert.equal(rejected.isError, true);
+  assert.equal(rejected.content[0].text, "HTTP 400: invalid argument");
+  assert.deepEqual(attempts, [SECRETS["env:KEY_A"]], "a call the upstream rejected is not retried with another key");
+});

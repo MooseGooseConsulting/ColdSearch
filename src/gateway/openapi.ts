@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { ReadableStreamReadResult } from "node:stream/web";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { parse as parseYaml } from "yaml";
 import { APP_USER_AGENT } from "../app.js";
@@ -7,16 +8,33 @@ import type { UpstreamClient } from "./core.js";
 
 type Json = Record<string, unknown>;
 
+/** A parameter's tool argument name, and the name and location it goes on the wire as. */
+interface ParameterRef {
+  arg: string;
+  name: string;
+}
+
+/** A header parameter's argument and wire names, plus OpenAPI simple style's `explode`. */
+interface HeaderParameter extends ParameterRef {
+  explode: boolean;
+}
+
+/** A query parameter's argument and wire names, with the style it is encoded in. */
+interface QueryParameter extends ParameterRef {
+  style: string;
+  explode: boolean;
+}
+
 interface Operation {
   tool: Tool;
   method: string;
   path: string;
   /** Absolute base URL declared on the operation, or else on its path. */
   server?: string;
-  pathParams: string[];
-  queryParams: string[];
-  /** `in: header` parameters, by the header name the document gives. */
-  headerParams: string[];
+  pathParams: ParameterRef[];
+  queryParams: QueryParameter[];
+  /** `in: header` parameters, by the wire header name the document gives. */
+  headerParams: HeaderParameter[];
   /** Body properties lifted to top-level arguments, or undefined when the body is passed as `body`. */
   bodyFields?: string[];
   hasBody: boolean;
@@ -92,6 +110,11 @@ function baseOf(url: string): string {
   }
 }
 
+/** The origin (scheme, host and port) of an absolute URL, or undefined when it is not one. */
+function originOf(url: string): string | undefined {
+  return URL.canParse(url) ? new URL(url).origin : undefined;
+}
+
 /** Turn every operation in an OpenAPI document into a tool definition. */
 export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): Operation[] {
   const operations: Operation[] = [];
@@ -102,30 +125,57 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
       const raw = item?.[method] as Json | undefined;
       if (!raw) continue;
 
-      const properties: Json = {};
-      const required: string[] = [];
-      const pathParams: string[] = [];
-      const queryParams: string[] = [];
-      const headerParams: string[] = [];
-      const params = [...((item.parameters as unknown[]) ?? []), ...((raw.parameters as unknown[]) ?? [])];
-      for (const entry of params) {
+      // A parameter is identified by its name and location, so an operation
+      // parameter overrides a path-level one with the same pair. Two locations
+      // may carry the same wire name (a `version` query and header), so an
+      // argument name already in use is qualified by its location.
+      const declared = new Map<string, Json>();
+      for (const entry of [...((item.parameters as unknown[]) ?? []), ...((raw.parameters as unknown[]) ?? [])]) {
         const param = deref(entry, spec) as Json;
         const name = param.name;
         if (typeof name !== "string" || (param.in !== "path" && param.in !== "query" && param.in !== "header")) continue;
+        declared.set(`${param.in}:${name}`, param);
+      }
+
+      const properties: Json = {};
+      const required: string[] = [];
+      const pathParams: ParameterRef[] = [];
+      const queryParams: QueryParameter[] = [];
+      const headerParams: HeaderParameter[] = [];
+      const takenArguments = new Set<string>();
+      for (const param of declared.values()) {
+        const wire = param.name as string;
+        const location = param.in as "path" | "query" | "header";
+        let arg = wire;
+        if (takenArguments.has(arg)) arg = `${wire}_${location}`;
+        for (let n = 2; takenArguments.has(arg); n++) arg = `${wire}_${location}_${n}`;
+        takenArguments.add(arg);
         const schema = { ...((param.schema as Json) ?? { type: "string" }) };
         if (typeof param.description === "string" && schema.description === undefined) schema.description = param.description;
-        properties[name] = schema;
-        if (param.in === "path") {
-          pathParams.push(name);
-          required.push(name);
+        properties[arg] = schema;
+        if (location === "path") {
+          pathParams.push({ arg, name: wire });
+          required.push(arg);
+        } else if (location === "query") {
+          // A query parameter is `form` unless the document names another
+          // style, and `form` and `deepObject` explode unless told otherwise.
+          const style = typeof param.style === "string" ? param.style : "form";
+          queryParams.push({ arg, name: wire, style, explode: param.explode === undefined ? style === "form" || style === "deepObject" : param.explode === true });
+          if (param.required === true) required.push(arg);
         } else {
-          (param.in === "header" ? headerParams : queryParams).push(name);
-          if (param.required === true) required.push(name);
+          headerParams.push({ arg, name: wire, explode: param.explode === true });
+          if (param.required === true) required.push(arg);
         }
       }
 
       const content = (deref(raw.requestBody, spec) as Json | undefined)?.content as Json | undefined;
-      const bodySchema = (content?.["application/json"] as Json | undefined)?.schema as Json | undefined;
+      const jsonBody = content?.["application/json"] as Json | undefined;
+      // The gateway sends a JSON body or none. An operation whose declared
+      // body is another media type (multipart/form-data for an upload, a form
+      // post) would go out bodyless and could not succeed, so it is withheld
+      // from discovery rather than offered as a tool that always fails.
+      if (content && !jsonBody) continue;
+      const bodySchema = jsonBody?.schema as Json | undefined;
       let bodyFields: string[] | undefined;
       if (bodySchema) {
         const bodyProps = bodySchema.properties as Json | undefined;
@@ -188,6 +238,11 @@ async function loadSpec(location: string): Promise<Json> {
  * the document's server, which is how a config points at a regional or
  * self-hosted base. A later operation with the same method, base URL and
  * path as an earlier one is dropped; the same path on two hosts is kept twice.
+ *
+ * A document fetched over the network may not choose the host that receives
+ * the upstream's key: its servers are honored only on the origin in `url`. A
+ * local document is a file the operator supplied and reviewed, so its servers
+ * may name another host.
  */
 async function loadOperations(locations: string[], url: string): Promise<ResolvedOperation[]> {
   const cacheKey = [url, ...locations].join("\n");
@@ -196,10 +251,17 @@ async function loadOperations(locations: string[], url: string): Promise<Resolve
   const taken = new Set<string>();
   const seen = new Set<string>();
   const operations: ResolvedOperation[] = [];
-  for (const spec of await Promise.all(locations.map(loadSpec))) {
+  const configuredOrigin = originOf(url);
+  const specs = await Promise.all(locations.map(loadSpec));
+  for (const [index, spec] of specs.entries()) {
+    // A remote document may not choose where the key goes. A local file is the
+    // operator's own, reviewed content, and may name another host.
+    const remote = /^https?:\/\//i.test(locations[index]);
     const documentServer = locations.length > 1 ? serverOf(spec) : undefined;
     for (const operation of operationsFromSpec(spec, taken)) {
-      const base = baseOf(operation.server ?? documentServer ?? url);
+      const declared = operation.server ?? documentServer;
+      const allowed = !remote || !declared || originOf(declared) === configuredOrigin;
+      const base = baseOf(allowed && declared ? declared : url);
       const id = `${operation.method} ${base}${operation.path}`;
       if (seen.has(id)) continue;
       seen.add(id);
@@ -289,6 +351,14 @@ function parseEvent(block: string): StreamEvent | undefined {
  * `cut` says what stopped the read early, and an event still arriving at
  * that moment is left out.
  *
+ * Lines end with CRLF, LF or CR, and a blank line of any ending dispatches
+ * the event. A CR at the end of a chunk waits for the next chunk, so a CRLF
+ * split between two writes stays one terminator.
+ *
+ * The deadline is checked before every read and again before a read result is
+ * accepted, so a stream held back past it cannot deliver events as if it were
+ * in time. The timer only interrupts a read already waiting.
+ *
  * A connection that breaks partway is a `dropped` cut, with the transport's
  * message in `reason`, when at least one complete event arrived: those events
  * may hold the run id or event `id` the caller needs to poll or resume. A
@@ -302,7 +372,8 @@ async function readEventStream(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const events: StreamEvent[] = [];
-  let buffer = "";
+  let pending = "";
+  let lines: string[] = [];
   let bytes = 0;
   let cut: "time" | "bytes" | "dropped" | undefined;
   let reason: string | undefined;
@@ -310,9 +381,43 @@ async function readEventStream(
   const expired = new Promise<"time">((resolve) => {
     timer = setTimeout(() => resolve("time"), Math.max(0, deadline - Date.now()));
   });
+
+  /** Each empty line ends the event: parse what its lines hold and start the next. */
+  const takeLine = (text: string) => {
+    if (text !== "") {
+      lines.push(text);
+      return;
+    }
+    const event = parseEvent(lines.join("\n"));
+    lines = [];
+    if (event) events.push(event);
+  };
+
+  /** Emit the complete logical lines in `pending`, keeping a trailing CR for the next chunk. */
+  const drain = (final: boolean) => {
+    let start = 0;
+    let index = 0;
+    while (index < pending.length) {
+      const char = pending[index];
+      if (char !== "\n" && char !== "\r") {
+        index++;
+        continue;
+      }
+      if (char === "\r" && index + 1 === pending.length && !final) break;
+      takeLine(pending.slice(start, index));
+      index += char === "\r" && pending[index + 1] === "\n" ? 2 : 1;
+      start = index;
+    }
+    pending = pending.slice(start);
+  };
+
   try {
     while (!cut) {
-      let next: Awaited<ReturnType<typeof reader.read>> | "time";
+      if (Date.now() >= deadline) {
+        cut = "time";
+        break;
+      }
+      let next: ReadableStreamReadResult<Uint8Array> | "time";
       try {
         next = await Promise.race([reader.read(), expired]);
       } catch (error) {
@@ -326,23 +431,29 @@ async function readEventStream(
         break;
       }
       if (next.done) break;
+      // A read can resolve after the deadline; that chunk is not accepted.
+      if (Date.now() >= deadline) {
+        cut = "time";
+        break;
+      }
       let chunk = next.value;
-      if (bytes + chunk.byteLength > maxBytes) {
+      // Stop at the budget as soon as it is used up, even when the stream has
+      // not sent another chunk to trigger the next read.
+      if (bytes + chunk.byteLength >= maxBytes) {
         chunk = chunk.subarray(0, maxBytes - bytes);
         cut = "bytes";
       }
       bytes += chunk.byteLength;
-      buffer += decoder.decode(chunk, { stream: true });
-      const blocks = buffer.split(/\r\n\r\n|\n\n|\r\r/);
-      buffer = blocks.pop() ?? "";
-      for (const block of blocks) {
-        const event = parseEvent(block);
-        if (event) events.push(event);
-      }
+      pending += decoder.decode(chunk, { stream: true });
+      drain(false);
     }
     if (!cut) {
-      // The stream ended; a last event need not be followed by a blank line.
-      const event = parseEvent(buffer + decoder.decode());
+      // The stream ended: the last line need not end with a terminator, and
+      // the last event need not be followed by a blank line.
+      pending += decoder.decode();
+      drain(true);
+      if (pending !== "") takeLine(pending);
+      const event = parseEvent(lines.join("\n"));
       if (event) events.push(event);
     }
   } finally {
@@ -368,7 +479,9 @@ function mediaType(response: Response): string {
  */
 async function readBody(response: Response): Promise<{ text: string } | { binary: number }> {
   const type = mediaType(response);
-  if (BINARY_TYPE.test(type) && !TEXT_TYPE.test(type)) {
+  // A declared image, audio, video, font, PDF or archive is dropped even when
+  // its name also looks like text, as `image/svg+xml` does.
+  if (BINARY_TYPE.test(type)) {
     let size = 0;
     if (response.body) {
       for await (const chunk of response.body) size += (chunk as Uint8Array).byteLength;
@@ -389,6 +502,49 @@ function binaryNotice(type: string, size: number): string {
   return `The response body is ${type || "binary with no declared content type"}, ${size} bytes. The gateway does not pass binary bodies through, so it was dropped. If this operation can answer with a URL, base64 inside JSON or a text format, ask for that.`;
 }
 
+/** One item of a `simple`, `form` or delimited value: null as empty, an object as JSON, anything else as text. */
+function scalarText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") return JSON.stringify(value);
+  return String(value);
+}
+
+/**
+ * An OpenAPI `simple` style header value. Arrays are comma-separated; an
+ * object alternates keys and values (`region,eu,tier,fast`), or joins them as
+ * `key=value` pairs when the parameter is exploded.
+ */
+function headerValue(value: unknown, explode: boolean): string {
+  if (Array.isArray(value)) return value.map(scalarText).join(",");
+  if (value !== null && typeof value === "object") {
+    const pairs = Object.entries(value as Json).map(([key, item]) => (explode ? `${key}=${scalarText(item)}` : `${key},${scalarText(item)}`));
+    return pairs.join(",");
+  }
+  return String(value);
+}
+
+/**
+ * One query argument's wire name/value pairs in its declared style: an
+ * exploded `form` array repeats the name and spreads an object's properties,
+ * `deepObject` brackets each property, and a non-exploded or delimited value
+ * joins its parts.
+ */
+function queryPairs(param: QueryParameter, value: unknown): [string, string][] {
+  if (Array.isArray(value)) {
+    if (param.style === "form" && param.explode) return value.map((item) => [param.name, scalarText(item)]);
+    const delimiter = param.style === "spaceDelimited" ? " " : param.style === "pipeDelimited" ? "|" : ",";
+    return [[param.name, value.map(scalarText).join(delimiter)]];
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Json);
+    if (param.style === "deepObject") return entries.map(([key, item]) => [`${param.name}[${key}]`, scalarText(item)]);
+    if (param.style === "form" && param.explode) return entries.map(([key, item]) => [key, scalarText(item)]);
+    const delimiter = param.style === "spaceDelimited" ? " " : param.style === "pipeDelimited" ? "|" : ",";
+    return [[param.name, entries.flatMap(([key, item]) => [key, scalarText(item)]).join(delimiter)]];
+  }
+  return [[param.name, String(value)]];
+}
+
 /**
  * Connect to an upstream by its OpenAPI documents: every operation becomes a
  * tool whose arguments are the operation's path, query, header and body
@@ -398,7 +554,11 @@ function binaryNotice(type: string, size: number): string {
  * - A header parameter is sent when the agent supplies it. One that would set
  *   the key's header, `Authorization`, a header the config fixes, or a header
  *   the gateway writes itself is not offered, and a call that supplies it is
- *   refused before any request is made.
+ *   refused before any request is made. Arrays and objects are sent in
+ *   OpenAPI's `simple` style, not as JSON.
+ * - Two parameters that share a wire name in different locations become
+ *   `<name>` and `<name>_<location>` arguments, each sent only where it
+ *   belongs.
  * - A `text/event-stream` response is read to its end, or to the upstream's
  *   `streamTimeoutMs` (counted from when the request was sent) or
  *   `streamMaxBytes`, and returned as a JSON array of `{event, data}`. A
@@ -411,13 +571,28 @@ function binaryNotice(type: string, size: number): string {
  *   the upstream sent one.
  */
 export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string): Promise<UpstreamClient> {
-  const operations = await loadOperations(upstream.specs, upstream.url);
-  const byName = new Map(operations.map((operation) => [operation.tool.name, operation]));
-  const reserved = (operation: Operation) => operation.headerParams.filter((name) => reservedHeader(name, upstream));
-  const tools = operations.map((operation) => withoutArguments(operation.tool, reserved(operation)));
+  /** The tools agents see: an argument that would set a reserved header is not offered. */
+  const listedTools = (list: ResolvedOperation[]): Tool[] => {
+    const tools: Tool[] = [];
+    for (const operation of list) {
+      const blocked = operation.headerParams.filter((param) => reservedHeader(param.name, upstream)).map((param) => param.arg);
+      tools.push(withoutArguments(operation.tool, blocked));
+    }
+    return tools;
+  };
+
+  let operations = await loadOperations(upstream.specs, upstream.url);
+  let byName = new Map(operations.map((operation) => [operation.tool.name, operation]));
 
   return {
-    listTools: async () => ({ tools }),
+    // A connection is reused while the key is unchanged, so this is where a
+    // changed document is picked up: `loadOperations` serves its cache until
+    // the spec TTL has passed.
+    listTools: async () => {
+      operations = await loadOperations(upstream.specs, upstream.url);
+      byName = new Map(operations.map((operation) => [operation.tool.name, operation]));
+      return { tools: listedTools(operations) };
+    },
     close: async () => undefined,
     callTool: async ({ name, arguments: args = {} }): Promise<CallToolResult> => {
       const operation = byName.get(name);
@@ -425,31 +600,29 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
 
       let path = operation.path;
       for (const param of operation.pathParams) {
-        const value = args[param];
-        if (value === undefined || value === null) return errorText(`Missing path parameter "${param}".`);
-        path = path.replace(`{${param}}`, encodeURIComponent(String(value)));
+        const value = args[param.arg];
+        if (value === undefined || value === null) return errorText(`Missing path parameter "${param.arg}".`);
+        path = path.replace(`{${param.name}}`, encodeURIComponent(String(value)));
       }
       const url = new URL(operation.base + path);
       for (const param of operation.queryParams) {
-        const value = args[param];
+        const value = args[param.arg];
         if (value === undefined || value === null) continue;
-        for (const item of Array.isArray(value) ? value : [value]) {
-          url.searchParams.append(param, typeof item === "object" ? JSON.stringify(item) : String(item));
-        }
+        for (const [wire, item] of queryPairs(param, value)) url.searchParams.append(wire, item);
       }
 
       const headers = new Headers({ Accept: "application/json", "User-Agent": APP_USER_AGENT });
       for (const param of operation.headerParams) {
-        const value = args[param];
+        const value = args[param.arg];
         if (value === undefined || value === null) continue;
-        const reason = reservedHeader(param, upstream);
+        const reason = reservedHeader(param.name, upstream);
         if (reason) {
-          return errorText(`Argument "${param}" is refused: it would set the ${param} request header, and ${reason}. Leave it out.`);
+          return errorText(`Argument "${param.arg}" is refused: it would set the ${param.name} request header, and ${reason}. Leave it out.`);
         }
         try {
-          headers.set(param, Array.isArray(value) ? value.join(",") : typeof value === "object" ? JSON.stringify(value) : String(value));
+          headers.set(param.name, headerValue(value, param.explode));
         } catch {
-          return errorText(`Argument "${param}" is sent as a request header and its value is not valid in one (no line breaks or control characters).`);
+          return errorText(`Argument "${param.arg}" is sent as a request header and its value is not valid in one (no line breaks or control characters).`);
         }
       }
       for (const [key, value] of Object.entries(upstream.headers)) headers.set(key, value);
@@ -458,9 +631,9 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
 
       let body: string | undefined;
       if (operation.hasBody) {
-        const elsewhere = [...operation.pathParams, ...operation.queryParams, ...operation.headerParams];
+        const elsewhere = new Set([...operation.pathParams, ...operation.queryParams, ...operation.headerParams].map((param) => param.arg));
         const payload = operation.bodyFields
-          ? Object.fromEntries(Object.entries(args).filter(([key]) => !elsewhere.includes(key)))
+          ? Object.fromEntries(Object.entries(args).filter(([key]) => !elsewhere.has(key)))
           : args.body;
         body = JSON.stringify(payload ?? {});
         headers.set("Content-Type", "application/json");
@@ -482,7 +655,10 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
           const { events, cut, reason } = await readEventStream(response.body, sent + upstream.streamTimeoutMs, upstream.streamMaxBytes);
           const content: CallToolResult["content"] = [{ type: "text", text: JSON.stringify(events) }];
           if (cut) {
-            const arrived = `The ${events.length} event${events.length === 1 ? "" : "s"} above arrived before that`;
+            const arrived =
+              events.length === 0
+                ? "No complete event arrived before that"
+                : `The ${events.length} event${events.length === 1 ? "" : "s"} above arrived before that`;
             const notice =
               cut === "time"
                 ? `the gateway reads a stream for at most ${upstream.streamTimeoutMs / 1000} s (stream_timeout). ${arrived}; the upstream had more to send.`

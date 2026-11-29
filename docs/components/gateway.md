@@ -130,7 +130,8 @@ operation's id, or the method and path when the id is missing or long
 (`parallel__post_v1_search`); body fields are top-level arguments, and so are
 the operation's header parameters. Descriptions and schemas are the
 provider's own. An operation the provider adds to its API document appears
-within an hour, an MCP tool within `tool_list_ttl`, with no ColdSearch change.
+within about an hour, an MCP tool within `tool_list_ttl`, with no ColdSearch
+change.
 
 A tool hidden by `include` or `exclude` is neither listed nor callable. In
 `all` mode, clients see the enabled tool definitions. In `lazy` mode, they can
@@ -170,6 +171,13 @@ one document per host fits in one block; a document with no server of its own
 still uses `url`. To send every document of a list to one base, give each its
 own upstream.
 
+A document fetched over the network may not choose the host that receives the
+upstream's key. Its `servers` entries are used only when their origin —
+scheme, host and port — is the one in `url`; any other is skipped and the
+next rule applies. A local document is a file the operator supplied and
+reviewed, so it may name another host. The key only ever goes to a host from
+a local document or to the configured `url`.
+
 Only the first entry of a `servers` list is read, and only when it is an
 absolute `http` or `https` URL with no `{variable}` in it. Anything else is
 skipped and the next rule applies.
@@ -178,13 +186,39 @@ When two documents declare the same method and path on the same base URL, the
 first one listed is kept and the later one is dropped. The same path on two
 hosts is two tools.
 
+### Request bodies
+
+A `requestBody` declared as `application/json` is sent as JSON, with its
+properties lifted to top-level arguments where they do not collide with a
+path, query or header argument. An operation whose body is any other media
+type — `multipart/form-data` for an upload, a form post — is not offered as a
+tool: the gateway does not encode those bodies, and a tool that sent none
+could not succeed.
+
+### Query parameters
+
+A query argument is encoded in the style the document declares. The default is
+`form` with `explode: true`: an array repeats the parameter
+(`tag=a&tag=b`), and an object spreads its properties into separate parameters
+(`role=admin&plan=pro`). `explode: false` joins the parts with commas
+(`ids=1,2`), `deepObject` brackets each property of an object
+(`filters[authority]=example.com`), and `spaceDelimited` and `pipeDelimited`
+join an array with a space or a pipe.
+
 ### Header parameters
 
 A parameter the document declares `in: header` is a tool argument, sent as
 that request header when the agent supplies it. This is how a request id or
 idempotency key (`x-request-id`, `x-idempotency-key`), a per-call beta opt-in,
 or `Last-Event-ID` reaches the API. An `Accept` the agent supplies replaces
-the gateway's `application/json`.
+the gateway's `application/json`. An array or object argument is sent in
+OpenAPI's `simple` style: comma-separated, as `key=value` pairs when the
+parameter sets `explode: true`.
+
+A parameter is identified by its name and location. When a header and a query
+or path parameter share a name — a `version` query and a `version` header, for
+example — the second becomes `<name>_header`, `<name>_query` or
+`<name>_path`, so each value is sent only where it belongs.
 
 A tool argument can never set:
 
@@ -293,6 +327,12 @@ retries the same call on the next key, and records both attempts. Skipped keys
 are saved in the state file, so a restart does not go back to an empty key.
 When every key is skipped the call is still attempted, soonest-to-return key
 first, and the agent gets one error naming the upstream if all fail.
+
+A failure the upstream reports for a call it received — a bad argument, a 404,
+an error status it answered with — is returned to the agent as it stands: it
+is the call's fault, not the key's, so another key is not tried. A connection
+that cannot be established is not the call's fault either; the next key is
+tried, and the failed connection is not held against the key.
 
 Out-of-credit is recognized from the providers' documented signals:
 
