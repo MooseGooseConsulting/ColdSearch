@@ -330,10 +330,6 @@ tool_ttl = "6h"
 # [gateway.upstreams.kagi]
 # keys = ["doppler:KAGI_API_KEY"]
 #
-# --- Perplexity: search, page context, decisions ------------------------------
-# [gateway.upstreams.perplexity]
-# keys = ["doppler:PERPLEXITY_API_KEY"]
-#
 # --- Serper: Google search, news, scholar, patents, maps, page scrape ---------
 # [gateway.upstreams.serper]
 # keys = ["doppler:SERPER_API_KEY"]

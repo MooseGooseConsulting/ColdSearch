@@ -25,7 +25,7 @@ operation names those documents produce; no operation was called with a key.
 
 | Kind | Tools come from | Use for |
 |------|-----------------|---------|
-| `openapi` | OpenAPI documents, the vendor's own or one shipped in `specs/`: one tool per operation, with every path, query, header and body parameter | Vendors with an HTTP API. `exa`, `exaadmin`, `firecrawl`, `parallel`, `tavily`, `tavilykeys`, `brightdata`, `tinyfishapi`, `tinyfishanswer`, `context`, `jina`, `kagi`, `perplexity`, `serper`, `brave`, `braveanswers`, `searxng` |
+| `openapi` | OpenAPI documents, the vendor's own or one shipped in `specs/`: one tool per operation, with every path, query, header and body parameter | Vendors with an HTTP API. `exa`, `exaadmin`, `firecrawl`, `parallel`, `tavily`, `tavilykeys`, `brightdata`, `tinyfishapi`, `tinyfishanswer`, `context`, `jina`, `kagi`, `serper`, `brave`, `braveanswers`, `searxng` |
 | `mcp` | The vendor's hosted MCP server, passed through unchanged | Tools only the hosted server has. `examcp`, `firecrawlmcp`, `parallelmcp`, `tavilymcp`, `brightdatamcp`, `tinyfish`, `contextmcp`, `jinamcp` |
 
 `openapi` is the default where it exists because hosted MCP servers expose a
@@ -312,7 +312,7 @@ A preset hides a tool for one of these reasons:
 
 Cancelling or closing something the agent itself started (a crawl, a run, a
 browser session) is never hidden. A preset written as an allowlist
-(`brightdata`, `perplexity`, `firecrawlmcp` and others) hides everything its
+(`brightdata`, `firecrawlmcp` and others) hides everything its
 `include` list does not name; `--list-tools` reports those as `not-included`.
 
 A preset hides by name. A tool the vendor adds later is offered unless the
@@ -360,7 +360,6 @@ The tools hidden for `credentials` are:
 | `brightdata` | `getDatasetViewDeliverySettings` | The storage credentials a dataset view delivers with |
 | `context` | `createMonitor`, `getMonitor`, `listMonitors`, `updateMonitor`, `rotateMonitorWebhookSecret` | A monitor's webhook signing secret, returned on every read made with full access |
 | `context` | `submitBatch` | The batch's webhook secret, which only the submit returns |
-| `perplexity` | `createMonitor`, `updateMonitor` | The webhook signing secret the call generated |
 
 The list was made on 2026-11-27 by scanning every success response in the
 vendors' API documents for a key, password, token or secret field and reading

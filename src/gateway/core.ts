@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -8,6 +8,7 @@ import { APP_VERSION } from "../app.js";
 import { KeyPoolManager } from "../engine/keypool.js";
 import { safeKeyRef } from "../logging/usage.js";
 import { matchesPattern, toolAllowed, type GatewayConfig, type UpstreamConfig } from "./config.js";
+import { keyOrder as orderKeys, keyStateId, readKeyStates, type KeyState as StoredKeyState } from "./keys.js";
 import { connectOpenApi } from "./openapi.js";
 import { extractCost, Ledger, redact, type LedgerEntry, type LedgerSummaryRow } from "./ledger.js";
 
@@ -42,11 +43,7 @@ export interface CallContext {
 
 type KeyFault = "quota" | "auth";
 
-interface KeyState {
-  until: number;
-  reason: KeyFault;
-  since: string;
-}
+type KeyState = StoredKeyState<KeyFault>;
 
 export interface GatewayStatus {
   mode: string;
@@ -334,23 +331,10 @@ export class GatewayCore {
       this.resolveKey = (ref) => pool.resolveRef(ref);
     }
     this.now = options.now ?? Date.now;
-    this.keyStates = this.loadState();
+    this.keyStates = readKeyStates<KeyFault>(this.config.statePath);
   }
 
   // --- key state -----------------------------------------------------------
-
-  private stateId(upstream: string, keyRef: string): string {
-    return `${upstream}|${keyRef}`;
-  }
-
-  private loadState(): Record<string, KeyState> {
-    try {
-      const parsed = JSON.parse(readFileSync(this.config.statePath, "utf8")) as { keys?: Record<string, KeyState> };
-      return parsed.keys && typeof parsed.keys === "object" ? parsed.keys : {};
-    } catch {
-      return {};
-    }
-  }
 
   private saveState(): void {
     try {
@@ -364,32 +348,18 @@ export class GatewayCore {
   }
 
   private skipped(upstream: string, keyRef: string): KeyState | undefined {
-    const state = this.keyStates[this.stateId(upstream, keyRef)];
+    const state = this.keyStates[keyStateId(upstream, keyRef)];
     return state && state.until > this.now() ? state : undefined;
   }
 
   private markKey(upstream: string, keyRef: string, reason: KeyFault): void {
     const now = this.now();
-    this.keyStates[this.stateId(upstream, keyRef)] = {
+    this.keyStates[keyStateId(upstream, keyRef)] = {
       until: now + this.config.exhaustedCooldownMs,
       reason,
       since: new Date(now).toISOString(),
     };
     this.saveState();
-  }
-
-  /**
-   * Keys to try, in order: usable keys in configured order, then skipped keys
-   * soonest-to-return first, so a call is still attempted when every key is
-   * marked and the first one has since been topped up or reset.
-   */
-  private keyOrder(upstream: UpstreamConfig): string[] {
-    if (upstream.auth === "none") return [""];
-    const usable = upstream.keys.filter((key) => !this.skipped(upstream.name, key));
-    const marked = upstream.keys
-      .filter((key) => this.skipped(upstream.name, key))
-      .sort((a, b) => this.skipped(upstream.name, a)!.until - this.skipped(upstream.name, b)!.until);
-    return [...usable, ...marked];
   }
 
   // --- connections ---------------------------------------------------------
@@ -400,7 +370,7 @@ export class GatewayCore {
     // The fingerprint notices a key reference whose value was changed in the
     // secret store, so the next call reconnects with the new value.
     const fingerprint = createHash("sha256").update(value).digest("hex");
-    const id = this.stateId(upstream.name, keyRef);
+    const id = keyStateId(upstream.name, keyRef);
     const existing = this.connections.get(id);
     if (existing && existing.fingerprint === fingerprint) return existing.client;
     if (existing) void existing.client.close().catch(() => undefined);
@@ -410,7 +380,7 @@ export class GatewayCore {
   }
 
   private dropConnection(upstream: string, keyRef: string): void {
-    const id = this.stateId(upstream, keyRef);
+    const id = keyStateId(upstream, keyRef);
     const existing = this.connections.get(id);
     if (!existing) return;
     this.connections.delete(id);
@@ -430,7 +400,7 @@ export class GatewayCore {
     if (cached && this.now() - cached.at < this.config.toolListTtlMs) return cached.tools;
 
     let lastError = "no keys configured";
-    for (const keyRef of this.keyOrder(upstream)) {
+    for (const keyRef of orderKeys(upstream, (ref) => this.skipped(upstream.name, ref)?.until ?? 0, this.now())) {
       try {
         const client = await this.connect(upstream, keyRef);
         const listed = await client.listTools();
@@ -484,7 +454,7 @@ export class GatewayCore {
     const pinned = applyPins(upstream, tool, args);
     if (pinned.refusal) return errorResult(pinned.refusal);
     const sent = pinned.args;
-    const order = this.keyOrder(upstream);
+    const order = orderKeys(upstream, (ref) => this.skipped(upstream.name, ref)?.until ?? 0, this.now());
     let last: CallToolResult = errorResult(`No keys configured for upstream "${upstream.name}".`);
 
     for (let attempt = 0; attempt < order.length; attempt++) {

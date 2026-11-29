@@ -87,7 +87,7 @@ const PRESET_NAMES = [
   "tinyfish", "tinyfishapi", "tinyfishanswer",
   "context", "contextmcp",
   "jina", "jinamcp",
-  "kagi", "perplexity", "serper",
+  "kagi", "serper",
   "brave", "braveanswers",
   "searxng",
 ];
@@ -303,7 +303,7 @@ const EXPOSED = {
   tinyfish: 8, tinyfishapi: 6, tinyfishanswer: 1,
   context: 13, contextmcp: 1,
   jina: 12, jinamcp: 12,
-  kagi: 2, perplexity: 4, serper: 14,
+  kagi: 2, serper: 14,
   brave: 9, braveanswers: 1,
   searxng: 4,
 };
@@ -505,7 +505,7 @@ test("whatever a preset lets an agent start, it lets the agent cancel", () => {
 
 // --- overriding --------------------------------------------------------------
 
-test('curation = "none" exposes everything except tools hidden for credentials or prohibited', async () => {
+test('curation = "none" exposes everything except tools that return credentials', async () => {
   const { connector, calls } = fakeUpstream(OFFERED.tavilykeys);
   const listed = async (extra) => {
     const core = new GatewayCore(makeConfig(tempDir(), { tavilykeys: { keys: ["env:KEY_A"], ...extra } }), { connector, resolveKey });
@@ -524,42 +524,16 @@ test('curation = "none" exposes everything except tools hidden for credentials o
   const all = await listed({ curation: "none", allow_credential_tools: true });
   assert.deepEqual(all.names.sort(), ["tavilykeys__get_key_info", "tavilykeys__post_deactivate_keys", "tavilykeys__post_generate_keys"]);
 
-  // With every preset: none of the tools hidden for credentials or prohibited shows up, and everything else does.
+  // With every preset: none of the tools hidden for credentials shows up, and everything else does.
   for (const name of PRESET_NAMES) {
-    const alwaysHidden = (UPSTREAM_PRESETS[name].hide ?? [])
-      .filter((rule) => rule.reason === "credentials" || rule.reason === "prohibited")
-      .flatMap((rule) => rule.patterns);
-    const matches = (tool) => alwaysHidden.some((pattern) => new RegExp(`^${pattern.replaceAll("*", ".*")}$`).test(tool));
+    const credentialPatterns = (UPSTREAM_PRESETS[name].hide ?? []).filter((rule) => rule.reason === "credentials").flatMap((rule) => rule.patterns);
     const exposed = exposedOf(name, { curation: "none" });
-    assert.equal(exposed.length, OFFERED[name].filter((tool) => !matches(tool)).length, name);
-    for (const pattern of alwaysHidden) {
-      assert.ok(OFFERED[name].some((tool) => new RegExp(`^${pattern.replaceAll("*", ".*")}$`).test(tool)), `${name}: ${pattern} matches no tool the provider offers`);
+    assert.equal(exposed.length, OFFERED[name].length - credentialPatterns.length, name);
+    for (const tool of credentialPatterns) {
+      assert.ok(OFFERED[name].includes(tool), `${name}: ${tool} is not a tool the provider offers`);
+      assert.ok(!exposed.includes(tool), `${name} exposes ${tool}`);
     }
-    for (const tool of OFFERED[name].filter(matches)) assert.ok(!exposed.includes(tool), `${name} exposes ${tool}`);
     assert.deepEqual(upstreamOf(name, { curation: "none" }).pins, [], name);
-  }
-});
-
-test('the North Star prohibition survives curation = "none" and allow_credential_tools, and the report names it', async () => {
-  const { connector, calls } = fakeUpstream(OFFERED.perplexity);
-  const config = makeConfig(tempDir(), { perplexity: block("perplexity", { curation: "none", allow_credential_tools: true }) });
-  const core = new GatewayCore(config, { connector, resolveKey });
-  const orchestrator = OFFERED.perplexity.filter((tool) => tool.startsWith("gateway_"));
-  assert.equal(orchestrator.length, 5, "the Orchestrator operations the fixture records");
-
-  const names = (await core.listTools()).map((entry) => entry.name);
-  for (const tool of orchestrator) {
-    assert.ok(!names.includes(`perplexity__${tool}`), `perplexity exposes ${tool}`);
-    const refused = await core.callTool(`perplexity__${tool}`, { model: "anthropic/claude-sonnet-5-5", input: "hi" }, ctx);
-    assert.equal(refused.isError, true, tool);
-    assert.match(refused.content[0].text, /is not offered by this gateway/, tool);
-  }
-  assert.deepEqual(calls, [], "an Orchestrator tool reached the upstream");
-
-  // The report says why, so a reader can tell a prohibition from a config exclusion.
-  const [report] = await listUpstreamTools(config, { connector, resolveKey });
-  for (const tool of orchestrator) {
-    assert.deepEqual(report.hidden.find((entry) => entry.tool === tool), { tool, reason: "prohibited" });
   }
 });
 
@@ -575,7 +549,6 @@ test("the tools that return credentials are named, and stay hidden under a block
     tavilykeys: ["post_generate_keys"],
     brightdata: ["listZonePasswords", "addZonePassword", "removeZonePassword", "getZone", "getDatasetViewDeliverySettings"],
     context: ["rotateMonitorWebhookSecret", "createMonitor", "getMonitor", "listMonitors", "updateMonitor", "submitBatch"],
-    perplexity: ["createMonitor", "updateMonitor"],
   });
   for (const extra of [{ exclude: [] }, { include: ["*"] }, { include: ["listZonePasswords"], exclude: [] }, { curation: "none", include: ["*Zone*"] }]) {
     assert.ok(!exposedOf("brightdata", extra).includes("listZonePasswords"), JSON.stringify(extra));
@@ -618,10 +591,9 @@ test("a block that changes a preset's kind gets none of the preset's tool lists"
  * documents on 2026-11-27 by scanning every 2xx response schema and example
  * for secret-like field names, then reading what each document says of the
  * field. Left out after reading: Exa's webhook reads and updates (`secret` is
- * "only returned on Webhook creation"), Perplexity's monitor reads, pause and
- * resume (`secret` is "present only in the response that generated it"),
- * Firecrawl's `apiKey` (a key's name) and Tavily's `api_key` (masked to four
- * characters). The `mcp` presets publish no response schemas to scan.
+ * "only returned on Webhook creation"), Firecrawl's `apiKey` (a key's name)
+ * and Tavily's `api_key` (masked to four characters). The `mcp` presets
+ * publish no response schemas to scan.
  */
 const SECRET_RESPONSES = {
   exa: { createMonitor: "webhookSecret", webhooks_create: "secret" },
@@ -640,7 +612,6 @@ const SECRET_RESPONSES = {
     rotateMonitorWebhookSecret: "secret",
     submitBatch: "webhook_secret",
   },
-  perplexity: { createMonitor: "webhook.secret", updateMonitor: "webhook.secret" },
 };
 
 test("no block reaches an operation whose response carries a secret without allow_credential_tools", async () => {

@@ -363,16 +363,12 @@ export function resolveGatewayConfig(raw: unknown): GatewayConfig {
 
     const hidden: HiddenTools[] = [];
     const presetHides = sameKind ? preset.hide ?? [] : [];
-    // A prohibited tool is not a curation default: the North Star rules the
-    // capability out, so no block setting reaches it. `curation` does not
-    // lift it and `allow_credential_tools` does not unlock it.
-    hidden.push(...presetHides.filter((rule) => rule.reason === "prohibited"));
     if (!allowCredentials) hidden.push(...presetHides.filter((rule) => rule.reason === "credentials"));
     if (block.exclude !== undefined) {
       const patterns = patternList(block.exclude, `upstreams.${name}.exclude`);
       if (patterns.length > 0) hidden.push({ reason: "config", patterns, note: "this block's exclude list" });
     } else if (curated) {
-      hidden.push(...presetHides.filter((rule) => rule.reason !== "credentials" && rule.reason !== "prohibited"));
+      hidden.push(...presetHides.filter((rule) => rule.reason !== "credentials"));
     }
 
     // A block that moves a preset to another address, and keeps the preset's

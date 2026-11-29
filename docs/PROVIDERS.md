@@ -279,7 +279,6 @@ that names only the upstream and its keys gets.
 | `jina` | openapi | `docs.jina.ai/openapi.json` | 34 | 12 | 1 destructive: deletes an embeddings batch. 14 housekeeping: Reader's echo, ephemeral-file, signature-directory and bot-info routes. 7 duplicate: other forms of reader_get_root and search_get_search, with schemas of 17 to 61 KB each. |
 | `jinamcp` | mcp | Hosted MCP server, `https://mcp.jina.ai/v1` | 12 † | 12 | Nothing |
 | `kagi` | openapi | `kagi.com/api/docs/_bundle/openapi.json` | 2 | 2 | Nothing |
-| `perplexity` | openapi | `docs.perplexity.ai/openapi.json` | 50 | 4 | 2 credentials: the response carries the webhook signing secret it generated. 44 not included: the preset is an allowlist of search, page context, decisions and the model list. Left out: the Agent and Orchestrator APIs, which sell third-party models per token (docs/NORTH_STAR.md rules that out for Anthropic models), the retired Sonar operations, monitors, and the skill, file and batch stores. |
 | `serper` | openapi | `specs/serper.yaml` (shipped) | 15 | 14 | 1 account: the key's credit balance and rate limit. |
 | `brave` | openapi | `specs/brave.yaml` (shipped) | 16 | 9 | 3 unusable: each belongs to another Brave plan with its own key; a Search-plan key cannot call them. 4 duplicate: POST twins of the web, LLM context, news and video searches. |
 | `braveanswers` | openapi | `specs/brave.yaml` (shipped) | 16 | 1 | 15 not included: the preset is an allowlist of the one operation an Answers-plan key can call. |
