@@ -73,22 +73,26 @@ them.
 
 3. **Ordered key lists with failover.** Each upstream has a `keys` list, which
    is the order keys are drained in. When a call fails because the account is
-   out of credit or the key is rejected, the gateway marks that key skipped
-   for a cooldown, retries the same call on the next key, and saves the
-   skipped set so a restart does not return to an empty key. Any other error,
-   a rate limit included, is returned to the agent and skips no key. The
-   gateway recognises the two faults by matching the text of the provider's
-   error (the numbers 402, 432 and 401 and vendor wording), so the rule is as
-   exact as that matching; see the known gaps. When every key is skipped the
-   call is still attempted.
+   out of credit or the key is rejected, the gateway marks that key cooling
+   for a cooldown and retries the same call on the next key; the next call
+   puts a cooling key behind every key that is not cooling. The cooling set is
+   saved, so a restart does not return to an empty key. Any other error, a
+   rate limit included, is returned to the agent and skips no key. The gateway
+   recognises the two faults by matching the text of the provider's error (the
+   numbers 402, 432 and 401 and vendor wording), so the rule is as exact as
+   that matching; see the known gaps. A cooling key is not withheld: it is
+   tried after the keys that are not cooling, once those have failed with a
+   quota or auth fault, and when every key is cooling they are tried
+   soonest-to-return first.
 
-4. **A full request and response ledger.** Every attempt writes one ledger
-   line (upstream, tool, key reference, attempt number, duration, error class,
-   cost when the provider reports one) and one payload file holding the
-   complete request and response. The key value never reaches disk. A `keys`
-   entry must be a reference (`doppler:NAME` or `env:NAME`); a key written as
-   a value is refused when the config is read. The ledger and the saved
-   skipped set hold the reference. Each key value the gateway has resolved is
+4. **A ledger of every attempt with the full tool exchange.** Every attempt
+   writes one ledger line (upstream, tool, key reference, attempt number,
+   duration, error class, cost when the provider reports one) and one payload
+   file holding the tool request (name and arguments) and the tool result or
+   thrown error. The key value never reaches disk. A `keys` entry must be a
+   reference (`doppler:NAME` or `env:NAME`); a key written as a value is
+   refused when the config is read. The ledger and the saved
+   cooling set hold the reference. Each key value the gateway has resolved is
    replaced with `[redacted]` in arguments, errors and payloads before they
    are written, and in every result and error returned to an agent.
 
@@ -161,10 +165,10 @@ GET and a sitemap read on most sites. Providers remain the fallback per page.
 - An agent connects once and gets every configured provider's tools with the
   provider's own parameters and results.
 - A provider's new operation is reachable without a ColdSearch release.
-- An exhausted key costs one failed attempt, not a failed task, and stays
-  skipped across restarts.
-- Every call is inspectable afterwards, including what was sent and what came
-  back.
+- An exhausted key costs one failed attempt, not a failed task, and its
+  cooldown survives a restart.
+- Every call is inspectable afterwards, including the arguments that were
+  sent and the result that came back.
 - Keys live in one place. An agent is never given one, and a key value a
   provider echoes in a result is replaced before the agent sees it.
 
@@ -185,6 +189,12 @@ GET and a sitemap read on most sites. Providers remain the fallback per page.
   endpoint and no deployment manifest.
 - **Payload files grow without bound** and hold full queries and page
   contents. Nothing prunes them yet.
+- **A payload file is not a wire capture.** It holds the tool arguments and
+  the `CallToolResult` (or thrown error), not the URL or HTTP method, the
+  status line, request or response headers, or raw response bytes. An
+  `openapi` upstream's non-2xx body is cut to 4,000 characters, and the
+  ledger's `error` field to 300 (`src/gateway/ledger.ts:9-34,115-140,159-162`,
+  `src/gateway/core.ts:378`, `src/gateway/openapi.ts:238-241`).
 - **Cost is known only when the provider reports it**, and remaining
   allowance is not read at all.
 - **A long-running provider job** started with one key cannot be polled after
@@ -195,9 +205,9 @@ GET and a sitemap read on most sites. Providers remain the fallback per page.
   the response body. They can be wrong both ways. An error of another kind
   that contains such a number or phrase (a rate limit worded "quota
   exceeded", a validation message that quotes the number 402, a server error
-  reporting that a fetched page answered 401) skips a working key for the
-  cooldown, and the call is repeated on every key. An out-of-credit error in
-  wording the patterns do not know is returned without trying the next key.
+  reporting that a fetched page answered 401) marks a working key cooling for
+  the cooldown, and the call is repeated on every key. An out-of-credit error
+  in wording the patterns do not know is returned without trying the next key.
 - **Redaction matches key values exactly.** A key a provider returns in
   another form, for example percent-encoded inside a URL, is not recognised,
   and neither is a key value shorter than six characters. Tool lists are

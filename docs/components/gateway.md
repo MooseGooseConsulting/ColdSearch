@@ -96,12 +96,14 @@ them on demand. Both modes also expose `coldsearch_status` and
 ## Keys
 
 Each upstream's `keys` list is the drain order. The first key not currently
-skipped is used. When a call fails because the account is out of credit or the
-key is rejected, the gateway marks that key skipped for `exhausted_cooldown`,
-retries the same call on the next key, and records both attempts. Skipped keys
-are saved in the state file, so a restart does not go back to an empty key.
-When every key is skipped the call is still attempted, soonest-to-return key
-first, and the agent gets one error naming the upstream if all fail.
+cooling is used. When a call fails because the account is out of credit or the
+key is rejected, the gateway marks that key cooling for `exhausted_cooldown`
+and retries the same call on the next key; the next call puts it behind every
+key that is not cooling. Cooling keys are saved in the state file, so a
+restart does not go back to an empty key. They are not withheld: once the keys
+that are not cooling have failed with a quota or auth fault, the cooling keys
+are tried soonest-to-return first, and the agent gets one error naming the
+upstream if all fail.
 
 Out-of-credit is recognized from the providers' documented signals: HTTP 402,
 Tavily's 432, and their error codes. An `openapi` upstream returns a non-2xx
@@ -119,7 +121,7 @@ a key in the secret store takes effect without restarting the gateway.
 Choose the ledger, key-state file, and payload directory with `ledger`,
 `state`, and `payload_dir` in `[gateway]`. Set `log_arguments = false` to
 omit arguments from ledger entries or `log_payloads = false` to stop saving
-request and response bodies.
+payload files.
 
 One JSON line per attempt, in a file created with mode 0600:
 
@@ -135,13 +137,18 @@ the response. In live runs Exa's API did (`costDollars`) and Firecrawl's did on
 scrape and search (`creditsUsed`). Parallel's and Tavily's search responses
 carried none, so calls to those are counted but not priced.
 
-### Full requests and responses
+### Payload files
 
-Each attempt's complete request and response is saved as its own file under
+Each attempt's tool request (`name` and `arguments`) and its result — the
+`CallToolResult`, or the thrown error — is saved as its own file under
 `payload_dir`, as `<day>/<time>-<upstream>-<id>.json` with mode 0600, and the
-ledger line's `payload` field names it. Keeping bodies out of the ledger keeps
-the ledger quick to scan; a crawl result can be megabytes. Key values are
-redacted in these files too. Nothing prunes them yet.
+ledger line's `payload` field names it. This is not a capture of the HTTP
+exchange: the URL, method, status line, request and response headers and raw
+response bytes are not recorded. An `openapi` upstream's non-2xx body is cut
+to 4,000 characters and its status appears only as the `HTTP <status>:` prefix
+of the error text. Keeping payloads out of the ledger keeps it quick to scan;
+a crawl result can be megabytes. Key values are redacted in these files too.
+Nothing prunes them yet.
 
 ## Skills
 
