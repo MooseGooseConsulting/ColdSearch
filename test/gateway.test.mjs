@@ -148,6 +148,28 @@ test("redaction removes a longer secret whole when a shorter one is a substring 
   }
 });
 
+test("redaction removes a secret in every form a URL can carry it", () => {
+  const secret = "p+a/s=s w~*'()";
+  const encoded = encodeURIComponent(secret);
+  const uri = encodeURI(secret);
+  const form = new URLSearchParams([["k", secret]]).toString().slice(2);
+  const echoed = `https://api.example/v1?key=${form}&raw=${secret}&enc=${encoded}&uri=${uri}`;
+  const out = redact(echoed, [secret]);
+  for (const variant of [secret, encoded, uri, form]) {
+    assert.equal(out.includes(variant), false, `survived: ${variant}`);
+  }
+  assert.match(out, /\[redacted\]/);
+
+  // Longest-first still holds once the variants are in the set: the encoded
+  // form of a longer secret is not eaten by the encoded form of a shorter one.
+  const longer = "abcdef" + secret;
+  const text = `a=${encodeURIComponent(longer)} b=${encodeURIComponent(secret)}`;
+  const redacted = redact(text, [secret, longer]);
+  assert.equal(redacted.includes(encodeURIComponent(longer)), false);
+  assert.equal(redacted.includes(encodeURIComponent(secret)), false);
+  assert.equal(redacted, "a=[redacted] b=[redacted]");
+});
+
 test("an out-of-credit key is skipped: the call succeeds on the next key and later calls start there", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
   const used = [];

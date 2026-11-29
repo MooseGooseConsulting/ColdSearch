@@ -40,9 +40,19 @@ export function redact(text: string, secrets: Iterable<string>): string {
   // Longest first, in one pass: when one secret contains another, replacing
   // the shorter one first would leave the rest of the longer value behind.
   // One regex pass also means a replacement is never scanned again.
-  const known = [...new Set(secrets)]
-    .filter((secret) => secret.length >= 6)
-    .sort((left, right) => right.length - left.length);
+  const known = [
+    ...new Set(
+      [...secrets].flatMap((secret) => {
+        if (secret.length < 6) return [];
+        // A query credential reaches a provider in whichever form the URL
+        // writer gave it: the raw value, encodeURIComponent/encodeURI output,
+        // or URLSearchParams' form-encoded value, where a space is "+" and the
+        // escape set differs. Redact every one of them.
+        const formEncoded = new URLSearchParams([["v", secret]]).toString().slice(2);
+        return [secret, encodeURIComponent(secret), encodeURI(secret), formEncoded];
+      })
+    ),
+  ].sort((left, right) => right.length - left.length);
   if (known.length === 0) return text;
   const pattern = new RegExp(known.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
   return text.replace(pattern, "[redacted]");
