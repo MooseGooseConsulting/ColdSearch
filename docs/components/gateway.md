@@ -37,8 +37,9 @@ publish several overlapping MCP servers, API surfaces, or skills.
 The current draft implements the shared endpoint, API and MCP connector
 paths, key handling, call records, and local skill files. Pinning, automated
 change reports, and enforcing the approved runtime paths are planned. The
-prototype can still forward calls to vendor-hosted MCP servers and refresh
-tool lists or specifications from remote URLs.
+prototype can still forward calls to vendor-hosted MCP servers and load tool
+lists and specifications from remote URLs when it connects; it does not
+reload a specification while an existing connection is reused.
 
 For a trial of the intended API path, supply a local reviewed OpenAPI file
 instead of relying on a preset's remote specification. Put the file at the
@@ -157,3 +158,6 @@ descriptions are also sent in the server instructions at connect time.
   key cannot be polled after the gateway moves to another key.
 - The gateway reads what a call cost when the provider says so. It does not
   ask providers how much allowance each account has left.
+- An OpenAPI operation's header and cookie parameters are not offered to the
+  agent as tool arguments, and only an `application/json` request body is
+  sent; an operation that requires either reaches the provider without it.

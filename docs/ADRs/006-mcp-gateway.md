@@ -60,13 +60,16 @@ them.
 
 2. **Tools come from provider API documents first, hosted MCP where there is
    no document.** An `openapi` upstream turns each operation of the provider's
-   published OpenAPI document into one tool whose arguments are the provider's
-   own parameters. An `mcp` upstream passes a provider's hosted MCP tools
-   through unchanged, for providers that publish no API document or for tools
-   only their MCP server has. Tools are named `<upstream>__<tool>`. Results
-   are returned as the provider sent them, except that a key value the
-   provider echoes is replaced (item 4). A new operation in a provider's
-   document appears without a ColdSearch change.
+   published OpenAPI document into one tool whose arguments are the
+   operation's path and query parameters plus the properties of an
+   `application/json` request body. An `mcp` upstream passes a provider's
+   hosted MCP tools through unchanged, for providers that publish no API
+   document or for tools only their MCP server has. Tools are named
+   `<upstream>__<tool>`. Results are returned as the provider sent them,
+   except that a key value the provider echoes is replaced (item 4). A
+   provider's new operation is reachable without a ColdSearch change once the
+   gateway reconnects; a running gateway keeps the operations it loaded at
+   connect time.
 
 3. **Ordered key lists with failover.** Each upstream has a `keys` list, which
    is the order keys are drained in. When a call fails because the account is
@@ -199,6 +202,17 @@ GET and a sitemap read on most sites. Providers remain the fallback per page.
   another form, for example percent-encoded inside a URL, is not recognised,
   and neither is a key value shorter than six characters. Tool lists are
   passed on without this check.
+- **An edited API document waits for a reconnect.** `connectOpenApi` builds
+  its tools once, from the operations loaded when the client connected, and
+  the gateway reuses that client while the key value is unchanged. The
+  per-upstream tool-list TTL re-asks the client for its list; it does not
+  re-read the document. A changed key value or a restart reconnects, and a
+  reconnect inside the one-hour spec cache still serves the old operations
+  (`src/gateway/openapi.ts:24,161-193`, `src/gateway/core.ts:241-254,272-294`).
+- **An operation's header and cookie parameters are not tool arguments.**
+  Path and query parameters become arguments; a `header` or `cookie`
+  parameter is dropped, and a request body is read and sent only when it is
+  `application/json` (`src/gateway/openapi.ts:89-121`).
 - **Two surfaces coexist until the legacy one is removed.** They have separate
   logs (`usage.jsonl` and `history.jsonl` against the gateway ledger),
   separate key handling (per-process pools against ordered lists), and

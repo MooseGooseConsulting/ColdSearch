@@ -22,6 +22,10 @@ work builds on.
   used because TypeScript drops type-only imports there, so what is left is
   what the gateway loads when it runs. Result: four files outside
   `src/gateway/`.
+- **What the `mcp` process loads:** the same compiled imports followed from
+  `dist/cli.js` (which statically imports the legacy modules) plus
+  `dist/gateway/run.js` for the `mcp` dispatch. This is the load set of
+  `coldsearch mcp`, not the gateway's own dependencies.
 - **Importers and tests:** relative imports in `src/**/*.ts`, and the
   `dist/...` paths each file under `test/` imports.
 - **Not measured:** runtime behavior, test coverage, and whether anything
@@ -36,9 +40,13 @@ work builds on.
 | Pre-gateway files the gateway loads at run time (`app.ts`, `config.ts`, `engine/keypool.ts`, `logging/usage.ts`) | 4 | 574 |
 | Pre-gateway files the gateway does not load | 48 | 16,133 |
 
-The gateway and what it loads are 2,185 lines, 12% of `src/`. `test/` holds
-15,087 lines in 48 test files; one file, `test/gateway.test.mjs` (486 lines),
-covers the gateway.
+The gateway and its own import graph are 2,185 lines, 12% of `src/`. That is
+the code a gateway-only entrypoint would need. It is not the load set of the
+`coldsearch mcp` process: the command is dispatched from `src/cli.ts:1891-1894`,
+and the CLI's static imports (`src/cli.ts:3-49`) load the legacy modules before
+the dispatch, so the process loads 53 of 59 files and 17,729 of 18,318 lines
+(96.8%). `test/` holds 15,087 lines in 48 test files; one file,
+`test/gateway.test.mjs` (486 lines), covers the gateway.
 
 ## Inventory
 
@@ -65,7 +73,7 @@ covers the gateway.
 | `src/http.ts` | 1 | 585 | `fetchWithPolicy` (timeouts, retries, capture hook) and `classifyError`, which sorts failures into nine categories | No. `openapi.ts` calls `fetch` directly, and the ledger records three error classes of its own (`quota`, `auth`, `upstream`) | Remove |
 | `src/providers.ts` | 1 | 225 | Provider registry and capability matrix; picks the providers for a capability request | No | Remove |
 | `src/status.ts` | 1 | 580 | `coldsearch status` and `config doctor`: summaries of the usage log, cache, key pools, profiles and LLM presets | No. The gateway reports through its `coldsearch_status` tool | Remove |
-| `src/cli.ts` | 1 | 1,971 | Flag parser, help text and every command. Dispatches `mcp` to the gateway before parsing anything else | It is the gateway's entry point; the gateway imports nothing from it | Keep, and shrink |
+| `src/cli.ts` | 1 | 1,971 | Flag parser, help text and every command. Dispatches `mcp` to the gateway before parsing anything else | Yes, at process start: it dispatches `mcp` to the gateway, and its static imports load the legacy modules before that dispatch. The gateway's own graph imports nothing from it | Keep, and shrink |
 | `src/config.ts` | 1 | 189 | Finds and parses the TOML config; `config init` template | **Yes**: `run.ts` calls `loadConfig` | Keep |
 | `src/types.ts` | 1 | 324 | Shared types for the legacy commands, and the `Config` type | Type-only | Keep, and shrink |
 | `src/app.ts` | 1 | 15 | Name, version, user agent, config directory name | **Yes** | Keep |
