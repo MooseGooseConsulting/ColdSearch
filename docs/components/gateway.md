@@ -131,7 +131,10 @@ One JSON line per attempt, in a file created with mode 0600:
 
 `key` is the reference, never the value, and resolved key values are replaced
 with `[redacted]` in `args` and `error`, and in the result or error handed
-back to the agent. `error_class` is `quota`, `auth` or
+back to the agent, whatever their length and in the percent-encoded forms a
+URL can carry. A key short enough to occur inside ordinary words is replaced
+there too, so unrelated text can come back as `[redacted]`. `error_class` is
+`quota`, `auth` or
 `upstream`. `cost` holds `usd` or `credits` when the provider reports one in
 the response. In live runs Exa's API did (`costDollars`) and Firecrawl's did on
 scrape and search (`creditsUsed`). Parallel's and Tavily's search responses

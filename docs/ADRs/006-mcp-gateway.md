@@ -94,7 +94,10 @@ them.
    refused when the config is read. The ledger and the saved
    cooling set hold the reference. Each key value the gateway has resolved is
    replaced with `[redacted]` in arguments, errors and payloads before they
-   are written, and in every result and error returned to an agent.
+   are written, and in every result and error returned to an agent, whatever
+   its length. A key short enough to occur inside ordinary words is replaced
+   there too, so unrelated text can come back as `[redacted]`; that
+   over-redaction is bounded by the keys actually configured.
 
 5. **Curated skills are served by the gateway.** Each `skills/<name>/SKILL.md`
    is offered as a tool, an MCP prompt and an MCP resource, and skill names
@@ -208,10 +211,10 @@ GET and a sitemap read on most sites. Providers remain the fallback per page.
   reporting that a fetched page answered 401) marks a working key cooling for
   the cooldown, and the call is repeated on every key. An out-of-credit error
   in wording the patterns do not know is returned without trying the next key.
-- **Redaction matches key values exactly.** A key a provider returns in
-  another form, for example percent-encoded inside a URL, is not recognised,
-  and neither is a key value shorter than six characters. Tool lists are
-  passed on without this check.
+- **Redaction matches key values in the forms the gateway writes.** A key is
+  replaced in its raw form and the percent-encoded forms a URL can carry; a
+  key a provider rewrites another way, for example base64, is not recognised.
+  Tool lists are passed on without this check.
 - **An edited API document waits for a reconnect.** `connectOpenApi` builds
   its tools once, from the operations loaded when the client connected, and
   the gateway reuses that client while the key value is unchanged. The
