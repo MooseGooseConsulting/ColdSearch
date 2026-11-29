@@ -517,6 +517,24 @@ test("a gateway duration past Node's timer limit is refused, not silently shorte
   );
 });
 
+test("an upstream URL must be http or https, and another scheme is refused at load naming the field", () => {
+  // An MCP endpoint or API base is fetched over HTTP; ftp:// or file:// would
+  // otherwise pass the URL check and fail later in a connect error that does
+  // not name the config field.
+  for (const [scheme, url] of [
+    ["ftp", "ftp://host/path"],
+    ["file", "file://host/path"],
+  ]) {
+    assert.throws(
+      () => resolveGatewayConfig({ upstreams: { remote: { url, auth: "none" } } }),
+      new RegExp(`upstreams\\.remote\\.url must be an http or https URL.*"${scheme}"`)
+    );
+  }
+  for (const url of ["https://mcp.example.com/mcp", "http://127.0.0.1:9/mcp"]) {
+    assert.equal(resolveGatewayConfig({ upstreams: { remote: { url, auth: "none" } } }).upstreams[0].url, url);
+  }
+});
+
 test("gateway config explains what is missing", () => {
   assert.throws(() => resolveGatewayConfig(undefined), /\[gateway\] section missing/);
   assert.throws(() => resolveGatewayConfig({ upstreams: { exa: { keys: [] } } }), /needs at least one entry in keys/);

@@ -208,10 +208,18 @@ export function resolveGatewayConfig(raw: unknown): GatewayConfig {
     if (!url) {
       throw new Error(`[gateway] upstreams.${name} has no preset, so it needs a url`);
     }
+    let endpoint: URL;
     try {
-      new URL(url);
+      endpoint = new URL(url);
     } catch {
       throw new Error(`[gateway] upstreams.${name}.url is not a valid URL`);
+    }
+    if (endpoint.protocol !== "http:" && endpoint.protocol !== "https:") {
+      // An MCP endpoint or API base is fetched with HTTP; another scheme only
+      // fails later, in a connect error that does not name the config field.
+      throw new Error(
+        `[gateway] upstreams.${name}.url must be an http or https URL: "${url}" uses the scheme "${endpoint.protocol.slice(0, -1)}"`
+      );
     }
 
     const kind = (block.kind ?? preset?.kind ?? "mcp") as UpstreamKind;
