@@ -423,6 +423,7 @@ paths:
       operationId: search
       summary: Search the web
       requestBody:
+        required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/SearchRequest' }

@@ -14,15 +14,17 @@ interface ParameterRef {
   name: string;
 }
 
-/** A header parameter's argument and wire names, plus OpenAPI simple style's `explode`. */
+/** A header parameter's argument and wire names, its simple-style `explode`, and whether it is required. */
 interface HeaderParameter extends ParameterRef {
   explode: boolean;
+  required: boolean;
 }
 
-/** A query parameter's argument and wire names, with the style it is encoded in. */
+/** A query parameter's argument and wire names, with the style it is encoded in and whether it is required. */
 interface QueryParameter extends ParameterRef {
   style: string;
   explode: boolean;
+  required: boolean;
 }
 
 interface Operation {
@@ -37,10 +39,13 @@ interface Operation {
   headerParams: HeaderParameter[];
   /** Body properties lifted to top-level arguments, or undefined when the body is passed as `body`. */
   bodyFields?: string[];
+  /** The operation declares a JSON body. */
   hasBody: boolean;
+  /** The document requires the body (`requestBody.required`), not merely allows it. */
+  bodyRequired: boolean;
 }
 
-const METHODS = ["get", "post", "put", "patch", "delete"] as const;
+const METHODS = ["get", "post", "put", "patch", "delete", "head", "options"] as const;
 const SPEC_TTL_MS = 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
 const DESCRIPTION_LIMIT = 2000;
@@ -160,16 +165,23 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
           // A query parameter is `form` unless the document names another
           // style, and `form` and `deepObject` explode unless told otherwise.
           const style = typeof param.style === "string" ? param.style : "form";
-          queryParams.push({ arg, name: wire, style, explode: param.explode === undefined ? style === "form" || style === "deepObject" : param.explode === true });
-          if (param.required === true) required.push(arg);
+          const requiredParam = param.required === true;
+          queryParams.push({ arg, name: wire, style, required: requiredParam, explode: param.explode === undefined ? style === "form" || style === "deepObject" : param.explode === true });
+          if (requiredParam) required.push(arg);
         } else {
-          headerParams.push({ arg, name: wire, explode: param.explode === true });
-          if (param.required === true) required.push(arg);
+          const requiredParam = param.required === true;
+          headerParams.push({ arg, name: wire, explode: param.explode === true, required: requiredParam });
+          if (requiredParam) required.push(arg);
         }
       }
 
-      const content = (deref(raw.requestBody, spec) as Json | undefined)?.content as Json | undefined;
+      const requestBody = deref(raw.requestBody, spec) as Json | undefined;
+      const content = requestBody?.content as Json | undefined;
       const jsonBody = content?.["application/json"] as Json | undefined;
+      // `requestBody.required` defaults to false: a body the document only
+      // allows cannot be required of every call, nor can its own required
+      // properties, since the call may leave the whole body out.
+      const bodyRequired = requestBody?.required === true;
       // The gateway sends a JSON body or none. An operation whose declared
       // body is another media type (multipart/form-data for an upload, a form
       // post) would go out bodyless and could not succeed, so it is withheld
@@ -184,10 +196,10 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
         if (liftable) {
           bodyFields = Object.keys(bodyProps);
           Object.assign(properties, bodyProps);
-          for (const key of (bodySchema.required as string[] | undefined) ?? []) required.push(key);
+          if (bodyRequired) for (const key of (bodySchema.required as string[] | undefined) ?? []) required.push(key);
         } else {
           properties.body = bodySchema;
-          required.push("body");
+          if (bodyRequired) required.push("body");
         }
       }
 
@@ -200,7 +212,7 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
           name: toolName(method, path, raw.operationId, taken),
           description: description.slice(0, DESCRIPTION_LIMIT),
           inputSchema: { type: "object", properties: properties as Record<string, object>, ...(required.length ? { required: [...new Set(required)] } : {}) },
-          annotations: { readOnlyHint: method === "get" },
+          annotations: { readOnlyHint: method === "get" || method === "head" },
         },
         method,
         path,
@@ -210,6 +222,7 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
         headerParams,
         bodyFields,
         hasBody: Boolean(bodySchema),
+        bodyRequired,
       });
     }
   }
@@ -595,8 +608,13 @@ function queryPairs(param: QueryParameter, value: unknown): [string, string][] {
  * - A header parameter is sent when the agent supplies it. One that would set
  *   the key's header, `Authorization`, a header the config fixes, or a header
  *   the gateway writes itself is not offered, and a call that supplies it is
- *   refused before any request is made. Arrays and objects are sent in
- *   OpenAPI's `simple` style, not as JSON.
+ *   refused before any request is made. A required path, query or header
+ *   parameter the call leaves out is refused the same way. Arrays and objects
+ *   are sent in OpenAPI's `simple` style, not as JSON.
+ * - A `requestBody` is sent as JSON when the call supplies it. A body the
+ *   document only allows is left off the request entirely; one it requires is
+ *   always sent, as `{}` when it is lifted and the call supplies no fields. An
+ *   unlifted required body the call omits is refused.
  * - Two parameters that share a wire name in different locations become
  *   `<name>` and `<name>_<location>` arguments, each sent only where it
  *   belongs.
@@ -650,17 +668,37 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
         path = path.replace(`{${param.name}}`, encodeURIComponent(String(value)));
       }
       const url = new URL(operation.base + path);
+      // The path is concatenated after the approved base, so one that starts
+      // with `.` or `@` can rewrite the host part (`http://host` +
+      // `.attacker.example/x`). A request, and the credentials attached to it,
+      // may only go to the origin the operation's base resolved to.
+      const baseOrigin = originOf(operation.base);
+      if (url.origin !== baseOrigin || url.username || url.password) {
+        return errorText(
+          `Refusing to call "${name}": its URL resolves to ${url.origin}, not the operation's base origin ${baseOrigin ?? operation.base}. Only the host this operation was resolved to may receive the request.`
+        );
+      }
       for (const param of operation.queryParams) {
         const value = args[param.arg];
-        if (value === undefined || value === null) continue;
+        if (value === undefined || value === null) {
+          if (param.required && !(upstream.auth === "query" && param.name === upstream.authName)) {
+            return errorText(`Missing required query parameter "${param.arg}".`);
+          }
+          continue;
+        }
         for (const [wire, item] of queryPairs(param, value)) url.searchParams.append(wire, item);
       }
 
       const headers = new Headers({ Accept: "application/json", "User-Agent": APP_USER_AGENT });
       for (const param of operation.headerParams) {
         const value = args[param.arg];
-        if (value === undefined || value === null) continue;
         const reason = reservedHeader(param.name, upstream);
+        if (value === undefined || value === null) {
+          // A required header the gateway supplies itself (the key's header, or
+          // one the config fixes) is not missing, and is never asked of the agent.
+          if (param.required && !reason) return errorText(`Missing required header parameter "${param.arg}".`);
+          continue;
+        }
         if (reason) {
           return errorText(`Argument "${param.arg}" is refused: it would set the ${param.name} request header, and ${reason}. Leave it out.`);
         }
@@ -677,11 +715,24 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
       let body: string | undefined;
       if (operation.hasBody) {
         const elsewhere = new Set([...operation.pathParams, ...operation.queryParams, ...operation.headerParams].map((param) => param.arg));
-        const payload = operation.bodyFields
-          ? Object.fromEntries(Object.entries(args).filter(([key]) => !elsewhere.has(key)))
-          : args.body;
-        body = JSON.stringify(payload ?? {});
-        headers.set("Content-Type", "application/json");
+        // A lifted body is built from the call's non-parameter arguments; an
+        // unlifted one is `body`. For a lifted body the call cannot say
+        // "absent" separately from "empty": a required body is then sent as
+        // `{}` (or the supplied fields), and an optional one with no fields
+        // supplied sends no body at all. An unlifted body the call omits is
+        // refused when the document requires it, rather than sent incomplete.
+        const entries = operation.bodyFields ? Object.entries(args).filter(([key]) => !elsewhere.has(key)) : undefined;
+        if (entries) {
+          if (entries.length > 0 || operation.bodyRequired) {
+            body = JSON.stringify(Object.fromEntries(entries));
+            headers.set("Content-Type", "application/json");
+          }
+        } else if (args.body === undefined || args.body === null) {
+          if (operation.bodyRequired) return errorText(`Missing required request body for "${name}".`);
+        } else {
+          body = JSON.stringify(args.body);
+          headers.set("Content-Type", "application/json");
+        }
       }
 
       // The request limit covers the wait for a response and a plain body. A

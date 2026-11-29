@@ -128,10 +128,11 @@ Tool names are `<upstream>__<tool>`, for example `exa__search` or
 `firecrawl__crawlUrls`. For an `openapi` upstream the tool name is the
 operation's id, or the method and path when the id is missing or long
 (`parallel__post_v1_search`); body fields are top-level arguments, and so are
-the operation's header parameters. Descriptions and schemas are the
-provider's own. An operation the provider adds to its API document appears
-within about an hour, an MCP tool within `tool_list_ttl`, with no ColdSearch
-change.
+the operation's header parameters. Operations are read for every method a
+document can declare: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and
+`OPTIONS`. Descriptions and schemas are the provider's own. An operation the
+provider adds to its API document appears within about an hour, an MCP tool
+within `tool_list_ttl`, with no ColdSearch change.
 
 A tool hidden by `include` or `exclude` is neither listed nor callable. In
 `all` mode, clients see the enabled tool definitions. In `lazy` mode, they can
@@ -178,6 +179,11 @@ next rule applies. A local document is a file the operator supplied and
 reviewed, so it may name another host. The key only ever goes to a host from
 a local document or to the configured `url`.
 
+The request URL is the operation's base with its path appended. When that
+would leave the base's origin — a path without a leading slash can rewrite the
+host, as `.attacker.example/x` does — the call is refused before the key is
+attached.
+
 A redirect is followed. One that leaves the origin the call started on
 arrives without the upstream's key — in its header or query form — and
 without the headers the config fixes. A redirect on the same origin keeps
@@ -200,6 +206,12 @@ type — `multipart/form-data` for an upload, a form post — is not offered as 
 tool: the gateway does not encode those bodies, and a tool that sent none
 could not succeed.
 
+`requestBody.required` decides whether a call may leave the body out. An
+optional body is sent only when the call supplies one of its arguments; a call
+that supplies none sends no body at all. A required body is always sent: a
+body passed as `body` is refused when the call omits it, and a lifted body is
+sent as `{}` when the call supplies none of its fields.
+
 ### Query parameters
 
 A query argument is encoded in the style the document declares. The default is
@@ -209,6 +221,9 @@ A query argument is encoded in the style the document declares. The default is
 (`ids=1,2`), `deepObject` brackets each property of an object
 (`filters[authority]=example.com`), and `spaceDelimited` and `pipeDelimited`
 join an array with a space or a pipe.
+
+A query parameter the document marks `required` is refused when the call
+leaves it out, rather than sent as an incomplete request.
 
 ### Header parameters
 
@@ -237,6 +252,10 @@ Such a parameter is left out of the tool's schema, and a call that supplies it
 anyway is refused with an error naming the argument, before any request is
 made. A header value with a line break or control character is refused the
 same way.
+
+A header parameter the document marks `required` is refused when the call
+leaves it out, unless the gateway itself supplies that header: the key's
+header and the headers the config fixes are never asked of the agent.
 
 ### Streaming responses
 
