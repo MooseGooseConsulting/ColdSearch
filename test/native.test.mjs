@@ -692,6 +692,21 @@ Sitemap: https://example.com/news.xml`,
   assert.equal(parseRobots("User-agent: otherbot\nDisallow: /\n", "coldsearch").allowed(long), true);
 });
 
+test("robots.txt rules match a path's octets, however the rule or the URL spells it", () => {
+  const rules = parseRobots(
+    "User-agent: *\nDisallow: /café\nDisallow: /%7Euser\nAllow: /~user/ok\nDisallow: /a%2Fb\n",
+    "coldsearch"
+  );
+  const at = (pathname) => new URL(`https://example.com${pathname}`);
+  assert.equal(rules.allowed(at("/café")), false, "a non-ASCII rule covers the percent-encoded path the URL carries");
+  assert.equal(rules.allowed(at("/caf%C3%A9")), false);
+  assert.equal(rules.allowed(at("/~user")), false, "an escape for an unreserved character is the character");
+  assert.equal(rules.allowed(at("/%7Euser")), false);
+  assert.equal(rules.allowed(at("/~user/ok")), true, "the longer Allow wins");
+  assert.equal(rules.allowed(at("/a%2Fb")), false);
+  assert.equal(rules.allowed(at("/a/b")), true, "an escaped slash is not a path separator");
+});
+
 test("text the site chose cannot stall the gateway: robots.txt, sitemaps and pages are read in time proportional to their size", () => {
   // Each timed input here took the first version of this code more than 15
   // seconds, and several of them hours; the gateway has one thread, so that
@@ -755,6 +770,35 @@ test("sitemap files: page lists, indexes, CDATA, entities and the plain-text for
   });
 });
 
+test("sitemap entries are read by their declared namespace, and commented-out entries are not entries", () => {
+  const sm = 'xmlns:sm="http://www.sitemaps.org/schemas/sitemap/0.9"';
+  const image = 'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"';
+  assert.deepEqual(
+    parseSitemap(
+      `<?xml version="1.0"?><sm:urlset ${sm} ${image}><sm:url><sm:loc>https://example.com/a</sm:loc><sm:image><image:loc>https://example.com/a.png</image:loc></sm:image></sm:url></sm:urlset>`
+    ),
+    { kind: "urlset", locs: ["https://example.com/a"] },
+    "a prefixed sitemap keeps its pages, and image:loc is not a page"
+  );
+  assert.deepEqual(
+    parseSitemap(`<sm:sitemapindex ${sm}><sm:sitemap><sm:loc>pages.xml</sm:loc></sm:sitemap></sm:sitemapindex>`),
+    { kind: "index", locs: ["pages.xml"] },
+    "a prefixed index keeps its locations"
+  );
+  assert.deepEqual(
+    parseSitemap(
+      `<urlset><url><loc>https://example.com/live</loc></url><!-- <url><loc>https://example.com/commented</loc></url> --></urlset>`
+    ).locs,
+    ["https://example.com/live"],
+    "a commented-out <loc> is markup, not a URL"
+  );
+  assert.deepEqual(
+    parseSitemap(`<x:urlset xmlns:x="https://example.com/other"><x:loc>https://example.com/no</x:loc></x:urlset>`).locs,
+    [],
+    "a prefix bound to another vocabulary is not a sitemap element"
+  );
+});
+
 test("coldsearch_map reads robots.txt, a sitemap index, a nested index and a .gz sitemap, and returns same-site URLs once each", async () => {
   // The sitemaps name the site's own port, so the routes are filled in once the site is listening.
   const routes = {};
@@ -795,6 +839,30 @@ test("coldsearch_map reads robots.txt, a sitemap index, a nested index and a .gz
 
     const entry = ledger()[0];
     assert.deepEqual({ upstream: entry.upstream, tool: entry.tool, key: entry.key, ok: entry.ok }, { upstream: "coldsearch", tool: "coldsearch_map", key: "coldsearch:keyless", ok: true });
+  } finally {
+    await site.close();
+  }
+});
+
+test("coldsearch_map resolves relative sitemap and index locations against the file they are in", async () => {
+  const site = await startSite({
+    "/robots.txt": { type: "text/plain", body: "User-agent: *\nSitemap: /sitemaps/index.xml\n" },
+    "/sitemaps/index.xml": {
+      type: "application/xml",
+      body: `<sitemapindex><sitemap><loc>pages.xml</loc></sitemap></sitemapindex>`,
+    },
+    "/sitemaps/pages.xml": {
+      type: "application/xml",
+      body: `<urlset><url><loc>../a</loc></url><url><loc>../b</loc></url></urlset>`,
+    },
+    "/start": page("Start"),
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const map = meta(await core.native.call("coldsearch_map", { url: site.url("/start") }, ctx));
+    assert.equal(map.source, "sitemap");
+    assert.deepEqual(map.urls, [site.url("/a"), site.url("/b")], "not resolved against the page the agent started from");
+    assert.deepEqual(map.sitemaps, [site.url("/sitemaps/index.xml"), site.url("/sitemaps/pages.xml")]);
   } finally {
     await site.close();
   }
@@ -926,6 +994,80 @@ test("a crawl's retained output stays under its total budget and reports the tru
     assert.ok(crawl.stats.total_chars < 20 * 200_000, "one crawl cannot retain every page at the per-page cap");
     assert.ok(crawl.pages.length < 20, "the crawl stopped before reading every page");
     assert.ok(crawl.pages.every((entry) => entry.markdown.length <= 200_000));
+  } finally {
+    await site.close();
+  }
+});
+
+test("a crawl never requests a redirect that leaves the site or that robots.txt disallows", async () => {
+  const routes = {};
+  const site = await startSite(routes);
+  const away = `http://elsewhere.test:${site.port}/landing`;
+  Object.assign(routes, {
+    "/robots.txt": { type: "text/plain", body: "User-agent: *\nDisallow: /private/\n" },
+    "/": page("Home", ["/old-private", "/old-away"]),
+    "/old-private": { status: 302, headers: { Location: "/private/secret" } },
+    "/old-away": { status: 302, headers: { Location: away } },
+    "/private/secret": page("Secret"),
+    "elsewhere.test/landing": page("Elsewhere"),
+    "/moved-start": { status: 302, headers: { Location: away } },
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const crawl = meta(await core.native.call("coldsearch_crawl", { url: site.url("/"), max_depth: 1 }, ctx));
+    assert.ok(
+      !site.requests().some((event) => event.includes("/private/secret") || event.endsWith("elsewhere.test/landing")),
+      `the refused hops were never requested: ${JSON.stringify(site.requests())}`
+    );
+    assert.deepEqual(
+      crawl.skipped.map((entry) => [entry.url, entry.reason]).sort(),
+      [
+        [away, "redirected_off_site"],
+        [site.url("/private/secret"), "robots_disallowed"],
+      ]
+    );
+    assert.deepEqual(crawl.pages.map((entry) => new URL(entry.url).pathname), ["/"]);
+
+    // The start page's redirect defines the site, so that one is still followed when robots allows it.
+    const moved = meta(await core.native.call("coldsearch_crawl", { url: site.url("/moved-start"), max_depth: 0 }, ctx));
+    assert.deepEqual(moved.pages.map((entry) => entry.url), [away]);
+  } finally {
+    await site.close();
+  }
+});
+
+test("a redirect's landing page is kept even when that URL is still queued", async () => {
+  const site = await startSite({
+    "/": page("Home", ["/old", "/new"]),
+    "/old": { status: 301, headers: { Location: "/new" } },
+    "/new": page("New"),
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const crawl = meta(await core.native.call("coldsearch_crawl", { url: site.url("/"), limit: 2 }, ctx));
+    assert.deepEqual(
+      crawl.pages.map((entry) => [new URL(entry.url).pathname, entry.title]),
+      [["/", "Home"], ["/new", "New"]],
+      "the page read through /old is in the result, not replaced by an empty queued entry"
+    );
+    assert.equal(crawl.stats.requested, 2, "the queued /new was not requested twice");
+    assert.equal(site.requests().filter((event) => event.endsWith("/new")).length, 1);
+  } finally {
+    await site.close();
+  }
+});
+
+test("a crawl marks a page whose body hit the fetch byte cap", async () => {
+  // Past 5 MiB of comments, which render to nothing: the Markdown is under
+  // the per-page character cap, but the page the gateway read was cut.
+  const body = `<html><head><title>Cut</title></head><body><p>${"Real content. ".repeat(30)}</p>${"<!-- padding -->".repeat(400_000)}</body></html>`;
+  const site = await startSite({ "/": body });
+  try {
+    const { core } = makeGateway({ site });
+    const crawl = meta(await core.native.call("coldsearch_crawl", { url: site.url("/"), max_depth: 0 }, ctx));
+    assert.equal(crawl.pages.length, 1);
+    assert.equal(crawl.pages[0].truncated, true, "the page is marked even though the Markdown is short");
+    assert.equal(crawl.stats.truncated, true);
   } finally {
     await site.close();
   }

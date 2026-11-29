@@ -70,8 +70,13 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
       const body = await unpackIfGzip(fetched.body, SITEMAP_MAX_BYTES);
       const sitemap = parseSitemap(decodeBody(body, {}));
       read.push(location);
-      if (sitemap.kind === "index") queue.push(...sitemap.locs);
-      else for (const loc of sitemap.locs) add(loc);
+      // Locations are resolved against the file they appear in, so a relative
+      // entry in an index or a page list points where the site meant it to.
+      if (sitemap.kind === "index") {
+        queue.push(...sitemap.locs.map((loc) => pageUrl(loc, location)?.href ?? loc));
+      } else {
+        for (const loc of sitemap.locs) add(loc, location);
+      }
     } catch (error) {
       notes.push(`${location}: ${(error as Error).message}`);
     }

@@ -1,6 +1,6 @@
 import { needsFallback } from "./detect.js";
 import { readHtml, type HtmlPage } from "./html.js";
-import { decodeBody, fetchUrl, isHtmlType, type NativeNet } from "./http.js";
+import { decodeBody, fetchUrl, isHtmlType, type BeforeHop, type HopRefusal, type NativeNet } from "./http.js";
 
 /** Why a direct read did not yield the page. */
 export interface ReadProblem {
@@ -23,6 +23,8 @@ export interface DirectRead {
   html?: HtmlPage;
   /** The body passed the size cap and was cut. */
   truncated: boolean;
+  /** A redirect hop was refused before it was requested; `finalUrl` is that hop. */
+  redirectRefused?: HopRefusal;
   /** Absent when the page was read. */
   problem?: ReadProblem;
 }
@@ -31,10 +33,19 @@ export interface DirectRead {
  * Fetch one URL and judge the answer. Returns a `problem` for anything short
  * of a readable page; throws only when no HTTP answer was obtained (the SSRF
  * guard refused the URL, DNS failed, the connection failed or timed out, or
- * `signal` fired).
+ * `signal` fired). With `beforeHop`, a redirect the caller turns down is
+ * reported in `redirectRefused` and is never requested.
  */
-export async function readPage(net: NativeNet, url: string, signal?: AbortSignal): Promise<DirectRead> {
-  const fetched = await fetchUrl(net, url, { signal });
+export async function readPage(
+  net: NativeNet,
+  url: string,
+  signal?: AbortSignal,
+  options: { beforeHop?: BeforeHop } = {}
+): Promise<DirectRead> {
+  const fetched = await fetchUrl(net, url, { signal, beforeHop: options.beforeHop });
+  if (fetched.refused) {
+    return { finalUrl: fetched.finalUrl, status: 0, contentType: "", body: "", truncated: false, redirectRefused: fetched.refused };
+  }
   const read: DirectRead = {
     finalUrl: fetched.finalUrl,
     status: fetched.status,

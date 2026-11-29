@@ -276,9 +276,12 @@ sent.
 
 `coldsearch_map` reads `/robots.txt` for `Sitemap:` lines, or `/sitemap.xml`
 when there are none, and follows sitemap indexes, nested indexes and `.gz`
-files, up to 20 sitemap files. It returns the URLs on the same site, once each.
-When the site has no sitemap it fetches the given URL once and returns that
-page's same-site links, with `source: "links"`. It never calls a provider.
+files, up to 20 sitemap files. A sitemap is read by its declared XML
+namespaces, a `<loc>` inside an XML comment is not an entry, and a relative
+location is resolved against the file that holds it. It returns the URLs on
+the same site, once each. When the site has no sitemap it fetches the given
+URL once and returns that page's same-site links, with `source: "links"`. It
+never calls a provider.
 
 "Same site" means the same hostname and port, ignoring a leading `www.` and
 the difference between http and https. `include_subdomains` adds hostnames
@@ -300,9 +303,11 @@ the start page, then the pages it links to in page order, then theirs, down to
 - **`limit`** counts pages asked for, whatever comes back. The site also sees
   one request for robots.txt per hostname, and one more for each redirect a
   page answers with (at most five a page).
-- **Redirects.** A page that redirects is read where it lands when that is on
-  the same site and robots.txt allows the landing URL. The landing URL has
-  been requested by then: the rules are applied to keeping it, not to asking.
+- **Redirects.** Every hop passes the SSRF guard and the host gate. A crawl
+  checks a redirect before it is requested: the hop must be on the same site
+  (the start page's redirects define the site, so only robots.txt applies to
+  those) and robots.txt must allow it. A hop that fails is not requested; the
+  page is skipped as `redirected_off_site` or `robots_disallowed`.
 - **`include`, `exclude`** are matched against a link's whole path; `*` matches
   any characters, slashes included. The start URL is always read. Links to
   images, archives, PDFs and similar files are not followed.

@@ -35,6 +35,26 @@ function ruleGlob(pattern: string): string {
   return pattern.endsWith("$") ? pattern.slice(0, -1) : `${pattern}*`;
 }
 
+const UNRESERVED = /^[A-Za-z0-9\-._~]$/;
+
+/**
+ * RFC 9309 compares a rule and a path as octets, not as spellings. A rule may
+ * be written with non-ASCII characters or with percent escapes, and the URL's
+ * pathname always carries the escaped form, so both are brought to one form:
+ * non-ASCII characters escaped, and escapes for unreserved characters decoded.
+ * Reserved escapes such as `%2F` stay escaped, so they are not read as `/`.
+ */
+function canonicalRobotsPath(text: string): string {
+  let escaped = "";
+  for (const char of text) {
+    escaped += (char.codePointAt(0) ?? 0) < 0x80 ? char : encodeURIComponent(char);
+  }
+  return escaped.replace(/%([0-9a-f]{2})/gi, (whole, hex: string) => {
+    const decoded = String.fromCharCode(Number.parseInt(hex, 16));
+    return UNRESERVED.test(decoded) ? decoded : `%${hex.toUpperCase()}`;
+  });
+}
+
 /**
  * Parse a robots.txt body for one crawler. `agent` is the crawler's product
  * token ("coldsearch"). Groups naming it are used when there are any;
@@ -68,8 +88,9 @@ export function parseRobots(text: string, agent: string): RobotsRules {
     } else if (field === "allow" || field === "disallow") {
       inAgentLines = false;
       if (!value) continue; // "Disallow:" with nothing after it disallows nothing.
+      const pattern = canonicalRobotsPath(value);
       for (const name of current) {
-        groups.get(name)!.push({ allow: field === "allow", pattern: value, glob: ruleGlob(value) });
+        groups.get(name)!.push({ allow: field === "allow", pattern, glob: ruleGlob(pattern) });
       }
     } else {
       inAgentLines = false;
@@ -80,8 +101,8 @@ export function parseRobots(text: string, agent: string): RobotsRules {
   return {
     sitemaps,
     allowed(url: URL): boolean {
-      const path = `${url.pathname}${url.search}`;
       if (url.pathname === "/robots.txt") return true;
+      const path = canonicalRobotsPath(`${url.pathname}${url.search}`);
       if (path.length > MAX_MATCHED_PATH) return rules.length === 0;
       let best: Rule | undefined;
       for (const rule of rules) {

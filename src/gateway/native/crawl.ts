@@ -76,6 +76,8 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
   const pages: CrawledPage[] = [];
   const skipped: Skipped[] = [];
   const seen = new Set<string>([start.href]);
+  /** Destinations whose page is already in `pages`, so a redirect or a queued duplicate is not read twice. */
+  const kept = new Set<string>();
   const queue: Array<{ url: URL; depth: number }> = [{ url: start, depth: 0 }];
   let site = start;
   let requested = 0;
@@ -87,12 +89,14 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
   let truncated = false;
   let stopped: "done" | "limit" | "site_protected" | "budget" | "cancelled" = "done";
 
-  const keep = (url: string, title: string, markdown: string, source: CrawledPage["source"]): void => {
-    // The per-page cap, and what is left of the crawl's whole output budget.
+  const keep = (url: string, title: string, markdown: string, source: CrawledPage["source"], cutAtFetch = false): void => {
+    // The per-page cap, what is left of the crawl's whole output budget, and
+    // whether the page body itself was cut at the fetch byte cap.
     const cut = clip(markdown, Math.min(pageChars, MAX_TOTAL_CHARS - retained));
     retained += cut.text.length;
-    if (cut.truncated) truncated = true;
-    pages.push({ url, title, markdown: cut.text, source, ...(cut.truncated ? { truncated: true as const } : {}) });
+    const wasCut = cut.truncated || cutAtFetch;
+    if (wasCut) truncated = true;
+    pages.push({ url, title, markdown: cut.text, source, ...(wasCut ? { truncated: true as const } : {}) });
   };
 
   // Queue the same-site links of a page that was read, whichever way it was read.
@@ -128,6 +132,8 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
         break;
       }
       const { url, depth } = queue[next];
+      // A redirect may have read this URL already; its queued entry has nothing left to fetch.
+      if (kept.has(url.href)) continue;
 
       const robots = await runtime.robots(url.origin, signal);
       if (!robots.rules.allowed(url)) {
@@ -138,7 +144,16 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
       requested++;
       let read: DirectRead;
       try {
-        read = await readPage(runtime.net, url.href, signal);
+        read = await readPage(runtime.net, url.href, signal, {
+          // Check a redirect before it is requested: the start page's redirect
+          // defines the site, so only robots.txt applies to its hops; every
+          // other hop must stay on the site as well.
+          beforeHop: async (hop) => {
+            if (next > 0 && !sameSite(hop, site)) return "off_site";
+            const rules = await runtime.robots(hop.origin, signal);
+            return rules.rules.allowed(hop) ? undefined : "robots";
+          },
+        });
       } catch (error) {
         throwIfCancelled(signal);
         skipped.push({ url: url.href, reason: "fetch_failed", detail: (error as Error).message });
@@ -146,14 +161,22 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
       }
 
       const landed = pageUrl(read.finalUrl)!;
+      if (read.redirectRefused) {
+        skipped.push({
+          url: landed.href,
+          reason: read.redirectRefused === "off_site" ? "redirected_off_site" : "robots_disallowed",
+          detail: `redirected from ${url.href}; the hop was not requested`,
+        });
+        continue;
+      }
       if (next === 0) site = landed;
       if (landed.href !== url.href) {
         if (!sameSite(landed, site)) {
           skipped.push({ url: url.href, reason: "redirected_off_site", detail: landed.href });
           continue;
         }
-        // Two links that redirect to one page are one page.
-        if (seen.has(landed.href)) continue;
+        // Two redirects to one page are one page, and a page already kept is not fetched again.
+        if (kept.has(landed.href)) continue;
         seen.add(landed.href);
         // The rules that count are those of the place the redirect led to.
         if (!(await runtime.robots(landed.origin, signal)).rules.allowed(landed)) {
@@ -183,6 +206,7 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
           const bought = await readThroughFallback(runtime.core, runtime.config, landed.href, context);
           if (bought.ok) {
             keep(landed.href, bought.title ?? "", bought.markdown, "paid");
+            kept.add(landed.href);
             // The page the gateway could not read is still part of the site: go on through its links.
             follow(markdownLinks(bought.markdown, landed.href), depth);
           } else {
@@ -193,7 +217,8 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
       }
 
       refusalsInARow = 0;
-      keep(landed.href, read.html?.title ?? "", read.html ? read.html.markdown() : read.body, "direct");
+      keep(landed.href, read.html?.title ?? "", read.html ? read.html.markdown() : read.body, "direct", read.truncated);
+      kept.add(landed.href);
       follow(read.html?.links ?? [], depth);
     }
   } catch (error) {

@@ -21,6 +21,12 @@ const DEADLINE_MS = 45_000;
 /** Largest page body kept, after decompression. A longer body is cut here and marked truncated. */
 export const PAGE_MAX_BYTES = 5 * 1024 * 1024;
 
+/** Why a redirect hop must not be requested: it leaves the site, or robots.txt disallows it. */
+export type HopRefusal = "off_site" | "robots";
+
+/** Decides, before a redirect is requested, whether the call may make it. */
+export type BeforeHop = (url: URL) => HopRefusal | undefined | Promise<HopRefusal | undefined>;
+
 export interface FetchedUrl {
   /** Where the last request went, after redirects. */
   finalUrl: string;
@@ -32,6 +38,8 @@ export interface FetchedUrl {
   /** True when the body was left unread because `wantBody` turned its type down. */
   bodySkipped: boolean;
   truncated: boolean;
+  /** A redirect hop this call would not request; `finalUrl` is that hop. */
+  refused?: HopRefusal;
 }
 
 function mediaType(headers: IncomingHttpHeaders): string {
@@ -66,12 +74,37 @@ export function isHtmlType(contentType: string): boolean {
 export async function fetchUrl(
   net: NativeNet,
   url: string,
-  options: { maxBytes?: number; wantBody?: (contentType: string) => boolean; signal?: AbortSignal } = {}
+  options: {
+    maxBytes?: number;
+    wantBody?: (contentType: string) => boolean;
+    signal?: AbortSignal;
+    /**
+     * Called for each redirect before it is requested. Returns why the hop
+     * must not be made; a refused hop is never connected to (the crawl uses
+     * this so a redirect cannot leave the site or bypass robots.txt).
+     */
+    beforeHop?: BeforeHop;
+  } = {}
 ): Promise<FetchedUrl> {
   const wantBody = options.wantBody ?? isTextType;
   let current = url;
   for (let hop = 0; ; hop++) {
     throwIfCancelled(options.signal);
+    if (hop > 0 && options.beforeHop) {
+      const refusal = await options.beforeHop(new URL(current));
+      if (refusal) {
+        return {
+          finalUrl: current,
+          status: 0,
+          headers: {},
+          contentType: "",
+          body: Buffer.alloc(0),
+          bodySkipped: true,
+          truncated: false,
+          refused: refusal,
+        };
+      }
+    }
     const target = await validateFetchUrl(current, net.hooks);
     let bodySkipped = false;
     const response = await net.gate.run(target.url.host, () =>
