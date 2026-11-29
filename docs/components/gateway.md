@@ -19,18 +19,12 @@ publish several overlapping MCP servers, API surfaces, or skills.
 
 ## Provider update workflow
 
-1. A scheduled or manually triggered job downloads published releases, API
-   specifications, and skills. For hosted-only MCPs, it captures discovery
-   metadata such as `tools/list`. Store the source and version or digest of
-   the candidate. Keep credentials out of the capture.
-2. Compare the candidate with the approved version. Flag added or removed
-   tools, changes to descriptions, schemas or defaults, changed endpoints,
-   authentication and required configuration, and changes to skill text or
-   referenced files. Show which enabled variants and operations changed.
-3. Review the diff and validate affected calls against their pinned contract.
-   Promote approved artifacts together and retain the previous versions for
-   rollback. The job's discovery output cannot change what deployed agents
-   can list or call until approval and deployment.
+Collect the tooling and skill material from each provider. Compare a new
+version with what the gateway serves and report changes to tools,
+arguments, configuration, or instructions. Evaluate the changes before
+refreshing the served catalog. See the
+[provider catalog design](provider-catalog.md#5-keeping-the-catalog-current)
+for how variants and their updates are tracked.
 
 ## Draft deployment
 
@@ -68,6 +62,10 @@ See the [CLI configuration reference](../CONFIGURATION.md) for the existing
 standalone commands.
 
 ## Tool discovery
+
+See the [provider catalog design](provider-catalog.md) for launch coverage
+and the proposed selection and exposure model. This section describes what
+the current gateway draft serves.
 
 Provider tools are named `<upstream>__<tool>`. A tool hidden by `include` or
 `exclude` is neither listed nor callable. In `all` mode, clients see the

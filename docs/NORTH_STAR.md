@@ -35,11 +35,12 @@ call record with provenance. Searchable shared history is a gateway goal.
 
 These goals are aspirations, not necessarily a reflection of the current codebase.
 
-**G1: Unified Access To Provider Tools.** Configure each harness once and
-serve selected provider tools through the internal gateway. Run approved,
-pinned MCP implementations on infrastructure we control, or call the
-provider's API from a pinned local integration. Vendor-hosted MCP endpoints
-are sources for discovery and comparison only.
+**G1: Unified Access To Provider Tools.** Configure each harness once.
+Cover the provider tool surfaces of Parallel, Firecrawl, Exa, Tavily, and
+Bright Data first. Let callers select toolsets or discover individual tools.
+Run provider MCP implementations on infrastructure we control or call
+provider APIs from local integrations. Use vendor-hosted MCP endpoints for
+discovery and comparison. See the [provider catalog design](components/provider-catalog.md).
 
 **G2: Compare Provider Effectiveness.** ColdSearch should make it practical to run comparable work across providers, inspect the results, and learn which tools work best for which jobs.
 
@@ -51,10 +52,10 @@ explicit and allowed by freshness policy.
 
 **G4: Preserve Useful Provider Detail.** Common outputs should be easy to consume, but raw provider details should remain accessible when they matter.
 
-**G5. Keep Provider Tools and Skills Pinned.** Track each published server
-variant, API contract, and skill as a versioned artifact. Discover and flag
-upstream changes to tools, expected configuration, and instructions.
-Deployments use the approved artifacts until an update is accepted.
+**G5. Maintain the Provider Catalog.** Track each published server variant,
+API contract, and skill. Make it easy to find the operation needed and see
+what it takes. Flag upstream changes to tools, expected configuration, and
+instructions so the served catalog changes deliberately.
 
 ## Transition
 

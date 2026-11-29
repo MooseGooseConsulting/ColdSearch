@@ -11,7 +11,7 @@ doc_type: architecture
 ## Architecture Thesis
 
 Agents connect to a single internally hosted `coldsearch mcp` endpoint.
-ColdSearch serves a pinned catalog and reviewed skills, holds provider
+ColdSearch serves the provider catalog and its skills, holds provider
 credentials, and writes a shared call ledger. At runtime it dispatches to an
 approved local MCP deployment or uses a locally pinned contract to call the
 provider's HTTP API. Discovery and update checks run separately from requests.
@@ -38,9 +38,9 @@ execution surface during migration.
 | Area | Status | Approach |
 |------|--------|----------|
 | Hosted MCP gateway | Current (draft) | `coldsearch mcp` serves authenticated HTTP MCP and records upstream attempts |
-| Pinned provider tool and skill catalog | Planned | Approved local MCP versions, local API specifications or adapters, and pinned skill versions |
+| Provider tool and skill catalog | Planned | Toolsets and searchable metadata spanning five providers, backed by local MCP deployments and API integrations |
 | Provider update checks | Planned | Download or capture upstream changes and surface a reviewable diff before rollout |
-| Gateway search threads | Planned | Record prior calls and results by investigation for lookup and repeat detection |
+| Gateway search threads | Planned (stretch) | Record prior calls and results by investigation for lookup and repeat detection |
 | CLI entrypoint | Current (transition) | `coldsearch` (+ `usearch` alias); search, extract, crawl, agent, status |
 | Normalized capabilities | Current | `search`, `extract`, `crawl` as category views over provider tools; adapters + fanout/RRF |
 | Provider-tool profile registry | Current | `ProviderToolProfile` per native tool; `tool list`/`tool info`; feature-predicate routing |
@@ -100,8 +100,9 @@ execution surface during migration.
 
 ## Gateway transition
 
-- Start with the tools used by the target research workflows. Identify the
-  pinned serving path and shipped skills for each provider variant.
+- Use the [provider catalog design](components/provider-catalog.md) for
+  the first five providers, tool selection, upstream changes, and the order
+  of work. Give each provider variant and skill its own catalog entry.
 - Prove serving works from approved artifacts before switching agents to the
   gateway. See the [rollout criteria](components/gateway.md#rollout-criteria).
 - Inventory consumers of the existing CLI, batch, and history. Keep useful

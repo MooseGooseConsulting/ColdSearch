@@ -144,14 +144,14 @@ architecture, provider matrix, code, or current GitHub state.
 
 ## Gateway roadmap
 
-1. Pin a small initial set of provider tools and skills, and report upstream
-   changes before promoting updates.
-2. Validate a shared internal deployment, including dispatch to direct provider
-   APIs or locally run MCP implementations and readback of the call ledger.
-3. Migrate or explicitly retire each existing CLI workflow. Move superseded
-   instructions out of the active documentation as those decisions land.
-4. Use the gateway's call history for search threads and prevention of
-   avoidable repeat searches.
+1. Build a discoverable catalog covering the full tool surfaces of Parallel,
+   Firecrawl, Exa, Tavily, and Bright Data. Define how people select groups or
+   find individual tools. See the [provider catalog design](docs/components/provider-catalog.md).
+2. Serve the catalog from the shared internal deployment. Import provider
+   tools and skills and flag upstream changes.
+3. Archive the legacy CLI and cut over the active tree and docs on `main`.
+4. Evaluate search threads and prevention of avoidable repeat searches
+   using the gateway's call history.
 
 ## Existing CLI agent mode
 
