@@ -134,10 +134,13 @@ paths:
         - name: goggles
           in: query
           schema:
-            type: string
-            description: Goggles act as a custom re-ranking on top of Brave's search index. The parameter supports both a
-              url where the Goggle is hosted or the definition of the Goggle. For more details, see the
-              Goggles documentation.
+            type: array
+            maxItems: 3
+            items:
+              type: string
+            description: Goggles act as a custom re-ranking on top of Brave's search index. Up to three values, each a
+              url where the Goggle is hosted or the definition of the Goggle; Brave sends one goggles parameter per
+              value. For more details, see the Goggles documentation.
         - name: extra_snippets
           in: query
           schema:
@@ -530,10 +533,13 @@ paths:
         - name: goggles
           in: query
           schema:
-            type: string
-            description: Goggles act as a custom re-ranking on top of Brave's search index. The parameter supports both a
-              url where the Goggle is hosted or the definition of the Goggle. For more details, see the
-              Goggles documentation.
+            type: array
+            maxItems: 3
+            items:
+              type: string
+            description: Goggles act as a custom re-ranking on top of Brave's search index. Up to three values, each a
+              url where the Goggle is hosted or the definition of the Goggle; Brave sends one goggles parameter per
+              value. For more details, see the Goggles documentation.
         - name: freshness
           in: query
           schema:
@@ -865,10 +871,13 @@ paths:
         - name: goggles
           in: query
           schema:
-            type: string
-            description: Goggles act as a custom re-ranking on top of Brave's search index. The parameter supports both a
-              url where the Goggle is hosted or the definition of the Goggle. For more details, see the
-              Goggles documentation.
+            type: array
+            maxItems: 3
+            items:
+              type: string
+            description: Goggles act as a custom re-ranking on top of Brave's search index. Up to three values, each a
+              url where the Goggle is hosted or the definition of the Goggle; Brave sends one goggles parameter per
+              value. For more details, see the Goggles documentation.
         - name: include_fetch_metadata
           in: query
           schema:
@@ -1318,11 +1327,9 @@ paths:
           in: query
           schema:
             type: string
-            enum:
-              - "0"
-            description: "Search radius bias around the given coordinates, in meters. NOTE: This is not strictly the
-              radius of the search (nor the resulting radius of the results), but rather a bias towards
-              results that are closer to the given coordinates."
+            description: "Search radius bias around the given coordinates, in meters; a nonnegative number, for example
+              '1000'. NOTE: This is not strictly the radius of the search (nor the resulting radius of the results),
+              but rather a bias towards results that are closer to the given coordinates."
         - name: count
           in: query
           schema:

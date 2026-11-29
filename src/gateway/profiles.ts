@@ -1,5 +1,13 @@
+import { readFileSync } from "node:fs";
 import { KeyPoolManager } from "../engine/keypool.js";
-import { matchesPattern, type GatewayConfig, type UpstreamAuth, type UpstreamKind } from "./config.js";
+import {
+  matchesPattern,
+  toolAllowed,
+  type GatewayConfig,
+  type UpstreamAuth,
+  type UpstreamConfig,
+  type UpstreamKind,
+} from "./config.js";
 import type { Connector, KeyResolver } from "./core.js";
 import { redact } from "./ledger.js";
 
@@ -7,7 +15,11 @@ import { redact } from "./ledger.js";
  * Why a preset hides a tool by default.
  *
  * - `credentials`: the response carries a key, password or signing secret.
- *   The only reason `curation = "none"` does not lift.
+ *   `curation = "none"` and a block's own lists leave it hidden;
+ *   `allow_credential_tools` is the one setting that lifts it.
+ * - `prohibited`: `docs/NORTH_STAR.md` forbids the capability itself, so no
+ *   block setting lifts it: not `curation`, not `include`, not
+ *   `allow_credential_tools`.
  * - `destructive`: deletes or clears something that cannot be brought back.
  * - `billing`: moves money (a top-up, auto-recharge, payment methods).
  * - `account`: manages or reports on the account, team, zones, keys,
@@ -24,6 +36,7 @@ import { redact } from "./ledger.js";
  */
 export type HideReason =
   | "credentials"
+  | "prohibited"
   | "destructive"
   | "billing"
   | "account"
@@ -94,7 +107,9 @@ const xApiKey = { auth: "header", authName: "x-api-key", authPrefix: "" } as con
  * whose own default is expensive. A block's `include`, `exclude` or `pin`
  * replaces the preset's value for that one setting. `curation = "none"`
  * drops all three. Tools hidden for `credentials` stay hidden either way,
- * until the block sets `allow_credential_tools = true`.
+ * until the block sets `allow_credential_tools = true`. Tools hidden for
+ * `prohibited` stay hidden under every block setting: the North Star rules
+ * the capability out, so there is nothing an operator could opt into.
  */
 export const UPSTREAM_PRESETS: Record<string, UpstreamProfile> = {
   // --- Exa -----------------------------------------------------------------
@@ -501,8 +516,13 @@ export const UPSTREAM_PRESETS: Record<string, UpstreamProfile> = {
     ...bearer,
     include: ["post_search", "context", "post_v1_decisions", "listModels"],
     includeNote:
-      "search, page context, decisions and the model list. Left out: the Agent and Orchestrator APIs, which sell third-party models per token (docs/NORTH_STAR.md rules that out for Anthropic models), the retired Sonar operations, monitors, and the skill, file and batch stores",
+      "search, page context, decisions and the model list. Left out: the Agent API, which sells third-party models per token, the Orchestrator API, which docs/NORTH_STAR.md prohibits, the retired Sonar operations, monitors, and the skill, file and batch stores",
     hide: [
+      {
+        reason: "prohibited",
+        patterns: ["gateway_*"],
+        note: "the Orchestrator API's chat, message, response and model tools, which bill a third-party model (Anthropic's among them) per token; docs/NORTH_STAR.md allows Claude only when it bills to the Claude subscription or its included credit",
+      },
       {
         reason: "credentials",
         patterns: ["createMonitor", "updateMonitor"],
@@ -586,11 +606,38 @@ export interface UpstreamToolReport {
 }
 
 /**
+ * Keys in the order the gateway would try them: the usable ones in configured
+ * order, then the skipped ones soonest-to-return first. The skips come from
+ * the state file `GatewayCore` keeps, so a report names the catalogue the
+ * gateway would list rather than the one a skipped key still answers with.
+ */
+function keyOrder(config: GatewayConfig, upstream: UpstreamConfig, now: number): string[] {
+  if (upstream.auth === "none") return [""];
+  let state: Record<string, { until?: number }> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(config.statePath, "utf8")) as { keys?: Record<string, { until?: number }> };
+    state = parsed.keys && typeof parsed.keys === "object" ? parsed.keys : {};
+  } catch {
+    return [...upstream.keys];
+  }
+  const skippedUntil = (keyRef: string): number => {
+    const until = state[`${upstream.name}|${keyRef}`]?.until;
+    return typeof until === "number" ? until : 0;
+  };
+  const usable = upstream.keys.filter((keyRef) => skippedUntil(keyRef) <= now);
+  const skipped = upstream.keys
+    .filter((keyRef) => skippedUntil(keyRef) > now)
+    .sort((a, b) => skippedUntil(a) - skippedUntil(b));
+  return [...usable, ...skipped];
+}
+
+/**
  * Read every upstream's tool list and say what the config exposes of it.
  * Nothing is called: an `openapi` upstream is listed from its documents
  * without resolving a key, and an `mcp` upstream by connecting with its first
- * key that resolves and asking for the list. An upstream that cannot be read
- * is reported with `error` and `offered: null`.
+ * usable key, in the order the gateway would try them, and asking for the
+ * list. An upstream that cannot be read is reported with `error` and
+ * `offered: null`.
  */
 export async function listUpstreamTools(
   config: GatewayConfig,
@@ -628,7 +675,7 @@ export async function listUpstreamTools(
       let names: string[] | undefined;
       let lastError = "no keys configured";
       // A document is public: reading it needs no key. An MCP list needs one.
-      const keyRefs = upstream.kind === "openapi" || upstream.auth === "none" ? [""] : upstream.keys;
+      const keyRefs = upstream.kind === "openapi" || upstream.auth === "none" ? [""] : keyOrder(config, upstream, Date.now());
       for (const keyRef of keyRefs) {
         try {
           const value = keyRef ? await resolve(keyRef) : "";
@@ -646,14 +693,14 @@ export async function listUpstreamTools(
 
       report.offered = names.length;
       for (const tool of names) {
-        const rule = upstream.hidden.find((entry) => entry.patterns.some((pattern) => matchesPattern(tool, pattern)));
-        if (rule) {
-          report.hidden.push({ tool, reason: rule.reason });
-        } else if (upstream.include.length > 0 && !upstream.include.some((pattern) => matchesPattern(tool, pattern))) {
-          report.hidden.push({ tool, reason: "not-included" });
-        } else {
+        // The gateway's own filter decides exposure, so the report cannot
+        // disagree with what a call will accept; the rule only names why.
+        if (toolAllowed(upstream, tool)) {
           report.exposed.push(tool);
+          continue;
         }
+        const rule = upstream.hidden.find((entry) => entry.patterns.some((pattern) => matchesPattern(tool, pattern)));
+        report.hidden.push({ tool, reason: rule?.reason ?? "not-included" });
       }
       return report;
     })

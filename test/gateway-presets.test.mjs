@@ -505,7 +505,7 @@ test("whatever a preset lets an agent start, it lets the agent cancel", () => {
 
 // --- overriding --------------------------------------------------------------
 
-test('curation = "none" exposes everything except tools that return credentials', async () => {
+test('curation = "none" exposes everything except tools hidden for credentials or prohibited', async () => {
   const { connector, calls } = fakeUpstream(OFFERED.tavilykeys);
   const listed = async (extra) => {
     const core = new GatewayCore(makeConfig(tempDir(), { tavilykeys: { keys: ["env:KEY_A"], ...extra } }), { connector, resolveKey });
@@ -524,16 +524,42 @@ test('curation = "none" exposes everything except tools that return credentials'
   const all = await listed({ curation: "none", allow_credential_tools: true });
   assert.deepEqual(all.names.sort(), ["tavilykeys__get_key_info", "tavilykeys__post_deactivate_keys", "tavilykeys__post_generate_keys"]);
 
-  // With every preset: none of the tools hidden for credentials shows up, and everything else does.
+  // With every preset: none of the tools hidden for credentials or prohibited shows up, and everything else does.
   for (const name of PRESET_NAMES) {
-    const credentialPatterns = (UPSTREAM_PRESETS[name].hide ?? []).filter((rule) => rule.reason === "credentials").flatMap((rule) => rule.patterns);
+    const alwaysHidden = (UPSTREAM_PRESETS[name].hide ?? [])
+      .filter((rule) => rule.reason === "credentials" || rule.reason === "prohibited")
+      .flatMap((rule) => rule.patterns);
+    const matches = (tool) => alwaysHidden.some((pattern) => new RegExp(`^${pattern.replaceAll("*", ".*")}$`).test(tool));
     const exposed = exposedOf(name, { curation: "none" });
-    assert.equal(exposed.length, OFFERED[name].length - credentialPatterns.length, name);
-    for (const tool of credentialPatterns) {
-      assert.ok(OFFERED[name].includes(tool), `${name}: ${tool} is not a tool the provider offers`);
-      assert.ok(!exposed.includes(tool), `${name} exposes ${tool}`);
+    assert.equal(exposed.length, OFFERED[name].filter((tool) => !matches(tool)).length, name);
+    for (const pattern of alwaysHidden) {
+      assert.ok(OFFERED[name].some((tool) => new RegExp(`^${pattern.replaceAll("*", ".*")}$`).test(tool)), `${name}: ${pattern} matches no tool the provider offers`);
     }
+    for (const tool of OFFERED[name].filter(matches)) assert.ok(!exposed.includes(tool), `${name} exposes ${tool}`);
     assert.deepEqual(upstreamOf(name, { curation: "none" }).pins, [], name);
+  }
+});
+
+test('the North Star prohibition survives curation = "none" and allow_credential_tools, and the report names it', async () => {
+  const { connector, calls } = fakeUpstream(OFFERED.perplexity);
+  const config = makeConfig(tempDir(), { perplexity: block("perplexity", { curation: "none", allow_credential_tools: true }) });
+  const core = new GatewayCore(config, { connector, resolveKey });
+  const orchestrator = OFFERED.perplexity.filter((tool) => tool.startsWith("gateway_"));
+  assert.equal(orchestrator.length, 5, "the Orchestrator operations the fixture records");
+
+  const names = (await core.listTools()).map((entry) => entry.name);
+  for (const tool of orchestrator) {
+    assert.ok(!names.includes(`perplexity__${tool}`), `perplexity exposes ${tool}`);
+    const refused = await core.callTool(`perplexity__${tool}`, { model: "anthropic/claude-sonnet-5-5", input: "hi" }, ctx);
+    assert.equal(refused.isError, true, tool);
+    assert.match(refused.content[0].text, /is not offered by this gateway/, tool);
+  }
+  assert.deepEqual(calls, [], "an Orchestrator tool reached the upstream");
+
+  // The report says why, so a reader can tell a prohibition from a config exclusion.
+  const [report] = await listUpstreamTools(config, { connector, resolveKey });
+  for (const tool of orchestrator) {
+    assert.deepEqual(report.hidden.find((entry) => entry.tool === tool), { tool, reason: "prohibited" });
   }
 });
 
@@ -851,6 +877,31 @@ test("the tool report counts what is offered and exposed without calling a tool 
   assert.ok(!text.includes("secret-value"), "a key value reached the report");
 });
 
+test("the report lists an MCP upstream with the key the gateway would use, not the first configured one", async () => {
+  const config = makeConfig(tempDir(), { tinyfish: block("tinyfish", { keys: ["env:KEY_A", "env:KEY_B"] }) });
+  // The gateway marked the first key out of credit, so it tries the second first.
+  writeFileSync(
+    config.statePath,
+    JSON.stringify({ keys: { "tinyfish|env:KEY_A": { until: Date.now() + 60_000, reason: "quota", since: new Date().toISOString() } } })
+  );
+  const connects = [];
+  const connector = async (upstream, keyValue) => {
+    connects.push(keyValue);
+    const names = keyValue === SECRETS["env:KEY_B"] ? ["search", "fetch_content"] : ["only_on_the_skipped_key"];
+    return {
+      listTools: async () => ({ tools: names.map((name) => ({ name, inputSchema: { type: "object" } })) }),
+      callTool: async () => {
+        throw new Error("a tool was called");
+      },
+      close: async () => undefined,
+    };
+  };
+
+  const [report] = await listUpstreamTools(config, { connector, resolveKey });
+  assert.deepEqual(connects, [SECRETS["env:KEY_B"]], "the skipped key answered the report");
+  assert.deepEqual(report.exposed, ["search", "fetch_content"]);
+});
+
 test("coldsearch mcp --list-tools prints the report and exits, as text or JSON", async () => {
   const dir = tempDir();
   const configPath = path.join(dir, "config.toml");
@@ -859,8 +910,8 @@ test("coldsearch mcp --list-tools prints the report and exits, as text or JSON",
     configPath,
     [
       "[gateway]",
-      `ledger = "${path.join(dir, "ledger.jsonl")}"`,
-      `state = "${path.join(dir, "state.json")}"`,
+      `ledger = ${JSON.stringify(path.join(dir, "ledger.jsonl"))}`,
+      `state = ${JSON.stringify(path.join(dir, "state.json"))}`,
       "",
       "[gateway.upstreams.searxng]",
       'url = "http://127.0.0.1:9"',

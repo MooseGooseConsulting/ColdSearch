@@ -19,6 +19,11 @@ import {
 
 const SECRETS = { "env:KEY_A": "secret-value-aaaaaa", "env:KEY_B": "secret-value-bbbbbb", "env:KEY_C": "secret-value-cccccc" };
 
+/** Windows reports 0o666 for every file it creates, so the POSIX mode check is skipped there. */
+function assertPrivate(file) {
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
+}
+
 /**
  * A fake upstream MCP client. `behaviour(keyValue, toolName, args)` returns a
  * tool result or throws, so each test scripts exactly what the vendor does.
@@ -122,11 +127,11 @@ test("a call reaches the right upstream tool and leaves a ledger line with the k
   assert.deepEqual(payload.request, { name: "web_search_exa", arguments: { query: "node lts", echo: "[redacted]" } });
   assert.match(payload.response.content[0].text, /example\.com/);
   assert.equal(payloadText.includes(SECRETS["env:KEY_A"]), false);
-  assert.equal(statSync(payloadFile).mode & 0o777, 0o600);
+  assertPrivate(payloadFile);
 
   const raw = readFileSync(path.join(dir, "ledger.jsonl"), "utf8");
   assert.equal(raw.includes(SECRETS["env:KEY_A"]), false, "key value must never reach the ledger");
-  assert.equal(statSync(path.join(dir, "ledger.jsonl")).mode & 0o777, 0o600);
+  assertPrivate(path.join(dir, "ledger.jsonl"));
 });
 
 test("an out-of-credit key is skipped: the call succeeds on the next key and later calls start there", async () => {
