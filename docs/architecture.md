@@ -37,11 +37,11 @@ execution surface during migration.
 
 | Area | Status | Approach |
 |------|--------|----------|
-| Hosted MCP gateway | Current (draft) | `coldsearch mcp` serves authenticated HTTP MCP and records upstream attempts |
+| MCP gateway | Current | `coldsearch mcp` serves authenticated HTTP MCP and records upstream attempts |
 | Pinned provider tool and skill catalog | Planned | Approved local MCP versions, local API specifications or adapters, and pinned skill versions |
 | Provider update checks | Planned | Download or capture upstream changes and surface a reviewable diff before rollout |
 | Gateway search threads | Planned | Record prior calls and results by investigation for lookup and repeat detection |
-| CLI entrypoint | Current (transition) | `coldsearch` (+ `usearch` alias); search, extract, crawl, agent, status |
+| CLI entrypoint | Current | `coldsearch` (+ `usearch` alias); search, extract, crawl, agent, status |
 | Normalized capabilities | Current | `search`, `extract`, `crawl` as category views over provider tools; adapters + fanout/RRF |
 | Provider-tool profile registry | Current | `ProviderToolProfile` per native tool; `tool list`/`tool info`; feature-predicate routing |
 | Provider-tool call execution | Current | Networked `tool call <provider>.<tool>` over the profile registry |
@@ -54,13 +54,13 @@ execution surface during migration.
 | Service / API entrypoints for normalized capabilities | Planned | Same core, thin wrappers |
 | Execution backend seam | Current | `LocalExecutionBackend` owns in-process execution and is the seam for future backends |
 | Remote / hybrid worker implementation | Deferred | Async jobs behind CLI; centralized secrets; see `plans/2026-06-22-epic-5-remote-agentic-execution.md` |
-| Batch enrichment | Current (transition) | Resumable CLI JSONL jobs using the existing execution backend |
+| Batch enrichment | Current | Resumable CLI JSONL jobs using the existing execution backend |
 
 ## Major Components
 
 | Component | Status | Responsibility | Detail |
 |-----------|--------|----------------|--------|
-| MCP gateway | Current (draft) | Shared endpoint, tool dispatch, credentials, and call ledger | `docs/components/gateway.md` |
+| MCP gateway | Current | Shared endpoint, tool dispatch, credentials, and call ledger | `docs/components/gateway.md` |
 | Interface (`src/cli.ts`) | Current | Commands, JSON and human output | — |
 | Execution backend | Current | Local seam for search, extract, crawl, agent | `docs/components/execution-backends.md` |
 | Fanout engine | Current | Provider pools, fanout, RRF merge | `docs/ADRs/002-rrf-reranking.md` |
@@ -97,6 +97,7 @@ execution surface during migration.
 | `docs/ADRs/003-react-agent.md` | accepted | ReAct loop for agent mode |
 | `docs/ADRs/004-ssrf-protection.md` | accepted | SSRF checks on agent fetch |
 | `docs/ADRs/005-provider-tool-profiles.md` | accepted | Provider-tool profiles + feature-predicate routing |
+| `docs/ADRs/006-mcp-gateway.md` | proposed | The MCP gateway is the surface |
 
 ## Gateway transition
 
