@@ -159,6 +159,25 @@ test("redactSensitive scrubs resolved credential values anywhere in content", ()
   assert.ok(raw.error.includes(secret));
 });
 
+test("redactSensitive removes a longer secret whole when a shorter one is its prefix", () => {
+  // One secret is a proper substring of the other; replacing the shorter one
+  // first would leave the longer one's tail on disk.
+  const short = "run_20260622";
+  const long = "run_20260622T173012Z_7f3a9c";
+  const raw = `search failed for ${long} after retry`;
+
+  const scrubbed = redactSensitive(raw, [short, long]);
+  assert.equal(scrubbed, `search failed for ${REDACTED} after retry`);
+  assert.equal(scrubbed.includes("T173012Z"), false, "longer secret tail must not survive");
+  assert.equal(scrubbed.includes("_7f3a9c"), false, "longer secret tail must not survive");
+
+  // Order in the resolved credential list must not change the result.
+  assert.equal(redactSensitive(raw, [long, short]), scrubbed);
+
+  // A field that is exactly the longer secret is redacted whole, not partially.
+  assert.equal(redactSensitive(long, [short, long]), REDACTED);
+});
+
 test("redactSensitive redacts signed-URL tokens and credential fields recursively", () => {
   const signed =
     "https://s3.example/obj?X-Amz-Signature=abc123&X-Amz-Credential=AKIA%2Fxyz&token=t0ken&keep=this";
