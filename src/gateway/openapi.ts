@@ -465,6 +465,47 @@ async function readEventStream(
 
 const TEXT_TYPE = /^text\/|[/+](?:json|xml)$|^application\/(?:x-ndjson|jsonl|javascript|yaml|x-yaml|x-www-form-urlencoded)$/;
 const BINARY_TYPE = /^(?:image|audio|video|font)\/|^application\/(?:pdf|zip|gzip|x-gzip)$/;
+const REDIRECT_LIMIT = 5;
+
+/**
+ * `fetch` with redirects followed here, so a redirect that leaves the origin
+ * the request started on drops the upstream's credentials before the next
+ * hop: the key's header and query parameter, and the headers the config
+ * fixes. A redirect on the same origin keeps them, as an API that moves a
+ * path within its own host expects.
+ */
+async function fetchFollowingRedirects(
+  url: URL,
+  init: { method: string; headers: Headers; body?: string; signal: AbortSignal },
+  credentials: { headers: ReadonlySet<string>; query?: string }
+): Promise<Response> {
+  const origin = url.origin;
+  let current = url;
+  let method = init.method;
+  let body = init.body;
+  let headers = new Headers(init.headers);
+  for (let hop = 0; ; hop++) {
+    const response = await fetch(current, { method, headers, body, signal: init.signal, redirect: "manual" });
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
+    if (!location) return response;
+    await response.body?.cancel().catch(() => undefined);
+    if (hop >= REDIRECT_LIMIT) throw new Error(`the upstream redirected more than ${REDIRECT_LIMIT} times`);
+    const next = new URL(location, current);
+    if (next.origin !== origin) {
+      headers = new Headers([...headers].filter(([name]) => !credentials.headers.has(name.toLowerCase())));
+      if (credentials.query) next.searchParams.delete(credentials.query);
+    }
+    // A 303, and a 301/302 answering a POST, turn the request into a GET; 307
+    // and 308 expect the same method and body again.
+    if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+      method = "GET";
+      body = undefined;
+      headers.delete("content-type");
+      headers.delete("content-length");
+    }
+    current = next;
+  }
+}
 
 /** The response's media type without parameters, lower-cased; "" when it names none. */
 function mediaType(response: Response): string {
@@ -583,6 +624,10 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
 
   let operations = await loadOperations(upstream.specs, upstream.url);
   let byName = new Map(operations.map((operation) => [operation.tool.name, operation]));
+  // Never let a redirect carry these to another origin: the key's header, the
+  // headers the config fixes, and any Authorization the config supplies.
+  const credentialHeaders = new Set([...Object.keys(upstream.headers), "authorization", "proxy-authorization"].map((name) => name.toLowerCase()));
+  if (upstream.auth === "header") credentialHeaders.add(upstream.authName.toLowerCase());
 
   return {
     // A connection is reused while the key is unchanged, so this is where a
@@ -648,7 +693,11 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
         REQUEST_TIMEOUT_MS
       );
       try {
-        const response = await fetch(url, { method: operation.method.toUpperCase(), headers, body, signal: abort.signal });
+        const response = await fetchFollowingRedirects(
+          url,
+          { method: operation.method.toUpperCase(), headers, body, signal: abort.signal },
+          { headers: credentialHeaders, query: upstream.auth === "query" ? upstream.authName : undefined }
+        );
 
         if (response.ok && response.body && mediaType(response) === "text/event-stream") {
           clearTimeout(requestTimer);

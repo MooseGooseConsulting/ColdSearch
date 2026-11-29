@@ -4,6 +4,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createServer } from "node:http";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { GatewayCore, classifyFault, extractCost, resolveGatewayConfig } from "../dist/index.js";
 
 const SECRETS = { "env:KEY_A": "secret-value-aaaaaa", "env:KEY_B": "secret-value-bbbbbb" };
@@ -1101,4 +1105,110 @@ test("a key whose connection fails is skipped, while a call the upstream rejects
   assert.equal(rejected.isError, true);
   assert.equal(rejected.content[0].text, "HTTP 400: invalid argument");
   assert.deepEqual(attempts, [SECRETS["env:KEY_A"]], "a call the upstream rejected is not retried with another key");
+});
+
+test("a redirect to another origin is followed without the upstream credentials", async () => {
+  const dir = tempDir();
+  const other = [];
+  const far = await listen((req, res) => {
+    other.push({ url: req.url, headers: { ...req.headers } });
+    res.setHeader("Content-Type", "application/json");
+    res.end('{"at":"other"}');
+  });
+  const landed = [];
+  const server = await listen((req, res) => {
+    const request = new URL(req.url, "http://127.0.0.1");
+    if (request.pathname === "/cross") {
+      res.writeHead(302, { Location: `${far.url}/landing` });
+      res.end();
+    } else if (request.pathname === "/crossQuery") {
+      // A redirect that copies the request's query, the key included.
+      const target = new URL(`${far.url}/landing`);
+      target.search = request.search;
+      res.writeHead(302, { Location: target.toString() });
+      res.end();
+    } else if (request.pathname === "/same") {
+      res.writeHead(302, { Location: "/landed" });
+      res.end();
+    } else {
+      landed.push({ url: req.url, headers: { ...req.headers } });
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ key: req.headers["x-api-key"] ?? null }));
+    }
+  });
+  try {
+    const paths = { "/cross": { get: { operationId: "cross" } }, "/crossQuery": { get: { operationId: "crossQuery" } }, "/same": { get: { operationId: "same" } } };
+    const spec = writeSpec(dir, "spec.json", { paths });
+
+    const direct = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const cross = await direct.callTool("api__cross", {}, ctx);
+    assert.equal(cross.isError, undefined);
+    assert.equal(cross.content[0].text, '{"at":"other"}');
+    assert.equal(other[0].url, "/landing");
+    assert.equal(other[0].headers["x-api-key"], undefined, "the key header does not follow the redirect");
+
+    const same = await direct.callTool("api__same", {}, ctx);
+    assert.equal(same.isError, undefined);
+    assert.equal(landed.length, 1);
+    assert.equal(landed[0].headers["x-api-key"], SECRETS["env:KEY_A"], "a same-origin redirect keeps the key");
+    assert.equal(JSON.parse(same.content[0].text).key, "[redacted]", "the key echoed in a result stays redacted");
+
+    const query = new GatewayCore(
+      makeConfig(path.join(dir, "query"), { api: api(server.url, spec, { auth: "query", auth_name: "token" }) }),
+      { resolveKey }
+    );
+    const redirected = await query.callTool("api__crossQuery", {}, ctx);
+    assert.equal(redirected.isError, undefined);
+    assert.equal(other[1].url, "/landing", "the key's query parameter does not follow the redirect");
+  } finally {
+    await Promise.all([server.close(), far.close()]);
+  }
+});
+
+test("a literal key is marked in the state file by a digest, not its value", async () => {
+  const dir = tempDir();
+  const literal = "literal-key-value-ddddd";
+  const server = await listen((req, res) => {
+    res.statusCode = 402;
+    res.setHeader("Content-Type", "application/json");
+    res.end('{"error":"Payment Required"}');
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", { paths: { "/search": { get: { operationId: "search" } } } });
+    const config = makeConfig(dir, { api: api(server.url, spec, { keys: [literal] }) });
+    const core = new GatewayCore(config, { resolveKey: async (ref) => ref });
+    const failed = await core.callTool("api__search", {}, ctx);
+    assert.equal(failed.isError, true);
+    assert.equal(readFileSync(path.join(dir, "state.json"), "utf8").includes(literal), false, "the state file holds no copy of the key");
+
+    const restarted = new GatewayCore(config, { resolveKey: async (ref) => ref });
+    assert.deepEqual(
+      restarted.status().upstreams[0].keys.map((key) => [key.state, key.reason]),
+      [["skipped", "quota"]],
+      "the mark is read back from the digest"
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test("an MCP tool list is read past its first page", async () => {
+  const dir = tempDir();
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const server = new Server({ name: "paged", version: "1.0.0" }, { capabilities: { tools: {} } });
+  const first = { tools: [{ name: "alpha", description: "first page", inputSchema: { type: "object", properties: {} } }], nextCursor: "second" };
+  const second = { tools: [{ name: "beta", description: "second page", inputSchema: { type: "object", properties: {} } }] };
+  server.setRequestHandler(ListToolsRequestSchema, async (request) => (request.params?.cursor === "second" ? second : first));
+  await server.connect(serverTransport);
+  const client = new Client({ name: "coldsearch-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  try {
+    const core = new GatewayCore(
+      makeConfig(dir, { paged: { url: "https://mcp.example.com/mcp", keys: ["env:KEY_A"] } }),
+      { connector: async () => client, resolveKey }
+    );
+    assert.deepEqual((await core.listTools()).map((entry) => entry.name), ["paged__alpha", "paged__beta"]);
+  } finally {
+    await client.close();
+  }
 });

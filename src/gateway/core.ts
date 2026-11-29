@@ -13,7 +13,7 @@ import { extractCost, Ledger, redact, type LedgerEntry, type LedgerSummaryRow } 
 
 /** The part of an MCP client the gateway needs from an upstream connection. */
 export interface UpstreamClient {
-  listTools(): Promise<{ tools: Tool[] }>;
+  listTools(params?: { cursor?: string }): Promise<{ tools: Tool[]; nextCursor?: string }>;
   callTool(
     params: { name: string; arguments?: Record<string, unknown> },
     resultSchema?: undefined,
@@ -65,6 +65,8 @@ export interface GatewayStatus {
 export const NAME_SEPARATOR = "__";
 
 const CALL_TIMEOUT_MS = 10 * 60_000;
+/** Most tool-list pages read from one upstream; well past any real server's list. */
+const TOOL_LIST_PAGE_LIMIT = 100;
 
 /**
  * Vendor wording for "this account or key has no credit left". Each holds
@@ -313,7 +315,9 @@ export class GatewayCore {
   // --- key state -----------------------------------------------------------
 
   private stateId(upstream: string, keyRef: string): string {
-    return `${upstream}|${keyRef}`;
+    // A literal key is the credential itself, and this file is written to
+    // disk: identify the key by a digest so its value never appears there.
+    return `${upstream}|${createHash("sha256").update(keyRef).digest("hex")}`;
   }
 
   private loadState(): Record<string, KeyState> {
@@ -406,8 +410,18 @@ export class GatewayCore {
     for (const keyRef of this.keyOrder(upstream)) {
       try {
         const client = await this.connect(upstream, keyRef);
-        const listed = await client.listTools();
-        const tools = listed.tools.filter((tool) => toolAllowed(upstream, tool.name));
+        // An MCP server may page its list; follow every cursor before caching
+        // it, or tools past the first page are neither listed nor callable.
+        const listed: Tool[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; ; page++) {
+          const listing = await client.listTools(cursor === undefined ? undefined : { cursor });
+          listed.push(...listing.tools);
+          cursor = listing.nextCursor;
+          if (!cursor) break;
+          if (page + 1 >= TOOL_LIST_PAGE_LIMIT) throw new Error(`tool list did not end within ${TOOL_LIST_PAGE_LIMIT} pages`);
+        }
+        const tools = listed.filter((tool) => toolAllowed(upstream, tool.name));
         this.toolCache.set(upstream.name, { at: this.now(), tools });
         this.upstreamErrors.delete(upstream.name);
         return tools;

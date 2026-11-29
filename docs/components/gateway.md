@@ -178,6 +178,11 @@ next rule applies. A local document is a file the operator supplied and
 reviewed, so it may name another host. The key only ever goes to a host from
 a local document or to the configured `url`.
 
+A redirect is followed. One that leaves the origin the call started on
+arrives without the upstream's key — in its header or query form — and
+without the headers the config fixes. A redirect on the same origin keeps
+them.
+
 Only the first entry of a `servers` list is read, and only when it is an
 absolute `http` or `https` URL with no `{variable}` in it. Anything else is
 skipped and the next rule applies.
