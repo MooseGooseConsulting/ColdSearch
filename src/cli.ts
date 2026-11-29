@@ -549,6 +549,14 @@ function parseArgs(args: string[]): ExtendedCLIOptions {
       throw new Error("--time-range is only valid with search");
     }
   }
+  if (options.format !== undefined) {
+    // --format selects the normalized extract content format; only
+    // runExtractMode() consumes it, so accepting it elsewhere would silently
+    // discard the caller's choice.
+    if (nonCapabilitySurface || options.command !== "extract") {
+      throw new Error("--format is only valid with extract");
+    }
+  }
   // These command surfaces dispatch before the agent branch in main(), even
   // when --agent is also present. Reject the run ID whenever agent execution
   // will not actually be selected.
@@ -556,7 +564,10 @@ function parseArgs(args: string[]): ExtendedCLIOptions {
     options.toolCommand || options.historyCommand || options.cacheCommand ||
     options.configCommand || options.batch || options.status
   );
-  if (options.runId !== undefined && (!options.agent || higherPriorityMode)) {
+  if (options.runId !== undefined && !options.agent) {
+    throw new Error("--run-id requires agent mode (--agent).");
+  }
+  if (options.runId !== undefined && higherPriorityMode) {
     throw new Error("--run-id requires agent mode to execute; a higher-priority command was selected.");
   }
 

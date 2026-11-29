@@ -889,7 +889,22 @@ test("--run-id is rejected outside agent mode", () => {
   ]) {
     const result = runCli(args);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /--run-id requires agent mode/i);
+    assert.match(result.stderr, /--run-id requires agent mode \(--agent\)/);
+    assert.match(result.stderr, /Error \(config\)/);
+  }
+});
+
+test("--format is rejected outside extract", () => {
+  // --format selects the normalized extract content format; only the extract
+  // command consumes it, so accepting it elsewhere silently discards it.
+  for (const args of [
+    ["--format", "text", "--json", "goal"],
+    ["search", "--format", "text", "--json", "goal"],
+    ["crawl", "--format", "text", "--json", "https://example.com"],
+  ]) {
+    const result = runCli(args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--format is only valid with extract/);
     assert.match(result.stderr, /Error \(config\)/);
   }
 });

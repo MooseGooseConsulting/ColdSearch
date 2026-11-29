@@ -407,6 +407,21 @@ path = ${JSON.stringify(path.join(dir, "usage.jsonl"))}
     assert.equal(output.results.length, 1);
     assert.equal(output.results[0].status, "completed");
     assert.equal(output.total, 1, "job handles do not inflate page count");
+
+    // The accepted Firecrawl handle must survive in execution history: a
+    // quota-failed poll is not proof the server-side job stopped, and batch
+    // resume treats a success record as terminal.
+    const historyRecords = fs
+      .readFileSync(path.join(dir, "history.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(historyRecords.length, 1);
+    assert.equal(historyRecords[0].command, "crawl");
+    assert.equal(historyRecords[0].outcome, "pending");
+    assert.deepEqual(historyRecords[0].pending_jobs, [
+      { provider: "firecrawl", jobId: "cli-pending-job", url: "https://example.com" },
+    ]);
   } finally {
     await closeServer(server);
     fs.rmSync(dir, { recursive: true, force: true });

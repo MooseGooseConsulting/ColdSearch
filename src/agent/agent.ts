@@ -270,6 +270,9 @@ export class SearchAgent {
       }
     };
 
+    // The run ID deliberately stays out of the prompt: the plan's correlation
+    // contract is output, steps, execution history, and usage logs, and an
+    // internal trace identifier has no consumer in model text.
     const systemPrompt = `You are a research assistant that helps users find information. You have access to these tools:
 
 - search("query"): Search the web for information
