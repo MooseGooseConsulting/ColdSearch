@@ -858,9 +858,58 @@ test("ledger spend is summed across read chunks, multi-byte text and a last line
   const reading = await ledgerSpend(ledger);
   assert.equal(reading.unread, undefined);
   assert.deepEqual(Object.fromEntries(reading.totals), {
-    EXA_API_KEY_1: { usd: 250, calls: 3000 },
-    EXA_API_KEY_2: { usd: 250, calls: 1000 },
+    "doppler:EXA_API_KEY_1": { usd: 250, calls: 3000 },
+    "env:EXA_API_KEY_2": { usd: 250, calls: 1000 },
   });
+});
+
+test("a doppler reference and an env reference for the same secret name stay separate rows of spend", async () => {
+  const dir = tempDir("cs-keys-ledger-");
+  const ledger = path.join(dir, "ledger.jsonl");
+  const line = (key, usd) =>
+    JSON.stringify({ ts: "2026-11-20T10:00:00.000Z", session: "s", upstream: "exa", tool: "search", key, attempt: 1, ok: true, duration_ms: 5, cost: { usd } });
+  writeFileSync(
+    ledger,
+    [
+      line("doppler:EXA_API_KEY_1", 1),
+      line("env:EXA_API_KEY_1", 5),
+      line("doppler:EXA_API_KEY_2", 2),
+      line("doppler:EXA_API_KEY", 0.25),
+      line("env:EXA_API_KEY", 4),
+    ].join("\n") + "\n"
+  );
+
+  // One row per reference: the same suffix under two prefixes is two credentials, not one.
+  const reading = await ledgerSpend(ledger);
+  assert.equal(reading.unread, undefined);
+  assert.deepEqual(Object.fromEntries(reading.totals), {
+    "doppler:EXA_API_KEY_1": { usd: 1, calls: 1 },
+    "env:EXA_API_KEY_1": { usd: 5, calls: 1 },
+    "doppler:EXA_API_KEY_2": { usd: 2, calls: 1 },
+    "doppler:EXA_API_KEY": { usd: 0.25, calls: 1 },
+    "env:EXA_API_KEY": { usd: 4, calls: 1 },
+  });
+
+  // The pool and the slot are read through Doppler, so only the doppler: rows are theirs.
+  const memory = memoryStore({ EXA_API_KEY: "${EXA_API_KEY_1}", EXA_API_KEY_1: KEYS.EXA_API_KEY_1, EXA_API_KEY_2: KEYS.EXA_API_KEY_2 });
+  const config = resolveKeysConfig({
+    ledger,
+    exa: { slot: "EXA_API_KEY", pool: ["EXA_API_KEY_1", "EXA_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order" },
+  });
+  const provider = (await collectKeyStatus(config, undefined, memory)).report.providers[0];
+  assert.deepEqual(
+    provider.accounts.map((account) => [account.keys, account.ledger_usd, account.ledger_calls]),
+    [
+      [["EXA_API_KEY_1"], 1, 1],
+      [["EXA_API_KEY_2"], 2, 1],
+    ]
+  );
+  assert.deepEqual([provider.slot_ledger_usd, provider.slot_ledger_calls], [0.25, 1]);
+  const table = formatKeyStatus({ providers: [provider] });
+  assert.match(table, /ledger: \$1\.00 over 1 call$/m);
+  assert.match(table, /ledger: \$0\.25 over 1 call made with EXA_API_KEY itself/);
+  assert.ok(!table.includes("$6.00"), "the env: spend must not merge into the doppler: row");
+  assert.ok(!table.includes("$5.00") && !table.includes("$4.00"), "env: spend is not the Doppler secret's spend");
 });
 
 test("[tavily] a key at its own limit reports no allowance while the plan still has credits", async () => {

@@ -94,10 +94,14 @@ unknown instead, so the key's header is never sent anywhere the configured
 For `exa` and `parallel` the pool keys are not read from Doppler at all. When
 `[keys] ledger` is set, status shows what the [gateway](gateway.md) ledger
 recorded against each key reference instead: the sum of `cost.usd` and the
-number of calls, over the whole ledger file. That is spend through the gateway
-only, and only where the provider reported a cost. Calls the gateway made with
-the slot itself (`doppler:EXA_API_KEY`) are shown on their own line, because
-the slot may have pointed at different accounts over that time.
+number of calls, over the whole ledger file. The reference is the identity, so
+spend under `doppler:EXA_API_KEY_1` and under `env:EXA_API_KEY_1` names two
+different credentials and the two are never added together; for the Doppler
+secrets a `[keys]` block reads, only the `doppler:` entries count. That is
+spend through the gateway only, and only where the provider reported a cost.
+Calls the gateway made with the slot itself (`doppler:EXA_API_KEY`) are shown
+on their own line, because the slot may have pointed at different accounts
+over that time.
 
 Set `[keys] ledger` to the same file the gateway writes (`[gateway] ledger`).
 When there is no file at that path, it cannot be read, or it holds text but no
@@ -145,7 +149,7 @@ that does not apply is `null`.
 | `slot_state` | string | `pool-reference` (normal), `other-reference` (references something outside the pool), `own-value` (holds a key of its own), `unreadable` |
 | `points_at` | string or null | Pool secret the slot references; set only for `pool-reference` |
 | `slot_note` | string or null | What the slot holds instead, or why it could not be read |
-| `slot_ledger_usd`, `slot_ledger_calls` | number or null | Ledger spend made with the slot's own reference |
+| `slot_ledger_usd`, `slot_ledger_calls` | number or null | Ledger spend made with the slot's own `doppler:` reference |
 | `ledger_note` | string or null | Why the ledger figures are null although `[keys] ledger` is set: no file at that path, it could not be read, or it holds no entry that could be read. Null when the ledger was read or not looked up |
 | `accounts[].keys` | string[] | The pool secret for this row. One entry per row: readings are never merged across keys |
 | `accounts[].in_slot` | boolean | The slot references one of `keys` |
@@ -154,7 +158,7 @@ that does not apply is `null`.
 | `accounts[].period_end` | string or null | ISO 8601, as the provider reports it |
 | `accounts[].spent` | boolean or null | `remaining` is at or below `floor`; null when `remaining` is unknown |
 | `accounts[].unknown` | string or null | Why `remaining` is null |
-| `accounts[].ledger_usd`, `ledger_calls` | number or null | Ledger spend against these keys; set only for `exa` and `parallel` with a ledger configured and readable |
+| `accounts[].ledger_usd`, `ledger_calls` | number or null | Ledger spend against these keys' `doppler:` references; set only for `exa` and `parallel` with a ledger configured and readable |
 
 Status exits 0 when it could report, including when some accounts are unknown.
 

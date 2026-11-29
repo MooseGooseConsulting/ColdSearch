@@ -114,15 +114,26 @@ interface Spend {
   calls: number;
 }
 
-/** Recorded spend per secret name, or why the ledger could not be read. */
+/** Recorded spend per key reference, or why the ledger could not be read. */
 export type LedgerReading = { totals: Map<string, Spend> } | { unread: string };
 
 const LEDGER_CHUNK_BYTES = 64 * 1024;
 
 /**
- * Total recorded spend per secret name over the whole gateway ledger. A
+ * The ledger reference for a Doppler secret. `keys status` reads the slot and
+ * the pool through Doppler, so their spend is looked up under `doppler:NAME`.
+ * A ledger entry under another reference names a different credential, and its
+ * spend is not counted here even when the secret name matches.
+ */
+function dopplerReference(name: string): string {
+  return `doppler:${name}`;
+}
+
+/**
+ * Total recorded spend per key reference over the whole gateway ledger. A
  * ledger entry's `key` is a reference (`doppler:NAME`, `env:NAME`); spend is
- * counted against NAME whichever upstream it was used for.
+ * counted against the whole reference, so `doppler:NAME` and `env:NAME` stay
+ * apart: they can resolve to different credentials.
  *
  * Never throws. A ledger that is missing or cannot be read is returned as
  * `{ unread }` with the reason, because for the providers this serves the
@@ -147,12 +158,11 @@ export async function ledgerSpend(ledgerPath: string): Promise<LedgerReading> {
     }
     if (!entry || typeof entry !== "object" || typeof entry.key !== "string") return;
     entries += 1;
-    const name = entry.key.replace(/^(doppler|env):/, "");
-    const total = totals.get(name) ?? { usd: 0, calls: 0 };
+    const total = totals.get(entry.key) ?? { usd: 0, calls: 0 };
     const usd = entry.cost?.usd;
     total.usd += typeof usd === "number" && Number.isFinite(usd) ? usd : 0;
     total.calls += 1;
-    totals.set(name, total);
+    totals.set(entry.key, total);
   };
 
   try {
@@ -231,7 +241,7 @@ export async function gatherProviderStatus(
   // zeroed one.
   const accounts = config.pool.map((key, index): AccountStatus => {
     const reading = readings[index];
-    const recorded = spend ? spend.get(key) ?? { usd: 0, calls: 0 } : undefined;
+    const recorded = spend ? spend.get(dopplerReference(key)) ?? { usd: 0, calls: 0 } : undefined;
     const known = isUnknown(reading) ? undefined : reading;
     return {
       keys: [key],
@@ -247,7 +257,7 @@ export async function gatherProviderStatus(
     };
   });
 
-  const slotSpend = spend ? spend.get(config.slot) ?? { usd: 0, calls: 0 } : undefined;
+  const slotSpend = spend ? spend.get(dopplerReference(config.slot)) ?? { usd: 0, calls: 0 } : undefined;
   return {
     store,
     values,
