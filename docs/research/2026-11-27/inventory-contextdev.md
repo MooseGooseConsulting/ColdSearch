@@ -357,7 +357,7 @@ exclude = [
   "*AccessPolic*", "rotateMonitorWebhookSecret", "retryWebhookDelivery",
   "deleteMonitor", "deleteBatch", "submitFeedback", "post_utility_prefetch",
   "submitBatch", "createMonitor", "updateMonitor", "runMonitorNow",
-  "post_people_enrich", "post_people_search",
+  "post_people_enrich", "post_people_search", "listLogs", "getLog",
 ]
 
 [gateway.upstreams.context]          # existing preset: hosted MCP, Bearer
@@ -387,16 +387,20 @@ Names are the gateway's OpenAPI tool names; the MCP equivalents are in section 1
 | `post_web_answers` | Defaults to `ultra` at 100 credits, a tenth of the Free month per call | Keep; tell agents to pass `mode: "fast"` |
 | `post_brand_retrieve`, `get_web_styleguide`, `get_web_naics`, `get_web_sic` | 10 credits each, rarely what a coding agent needs | Keep or hide by taste |
 | `scrapeWeb` with `sharedParams.profile` or `actions` | Acts inside a saved login, or clicks and types on a page. Paid plans only. Patterns cannot filter arguments | Keep; note the exposure |
-| `listLogs`, `getLog` | Return other requests' redacted inputs and responses for the whole organization | Keep for the tracker; low value to agents |
+| `listLogs`, `getLog` | Return other requests' redacted inputs and responses for the whole organization | Always; the tracker polls them directly with its own key (5.4) |
 
-The `exclude` list in 6.1 hides 18 of the 53 and leaves 35 (checked against the computed tool names). A tighter alternative for a Free key is an `include` list of the read-only data and account tools:
+The `exclude` list in 6.1 hides 20 of the 53 and leaves 33 (checked against the
+computed tool names). A tighter alternative for a Free key is an `include` list
+of the read-only data and usage tools; the two log tools are omitted because
+they expose other requests' redacted inputs and responses across the
+organization:
 
 ```toml
 include = [
   "scrapeWeb", "get_web_urls", "post_web_crawl", "post_web_search", "post_web_answers",
   "post_news_search", "post_scholar_search", "post_company_search",
   "post_brand_retrieve", "get_brand_search", "get_web_styleguide",
-  "getUsage", "getUsageHistory", "listLogs", "getLog",
+  "getUsage", "getUsageHistory",
 ]
 ```
 
