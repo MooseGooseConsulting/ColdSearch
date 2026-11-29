@@ -284,7 +284,10 @@ export function requestValidated(target: ValidatedFetchTarget, options: PinnedRe
         try {
           wantBody = options.inspect?.(status, response.headers);
         } catch (error) {
-          response.resume();
+          // The caller's own check failed, so nothing will read this body.
+          // Destroy it rather than draining it: a response that keeps
+          // streaming must not outlive the call, as for a declined body.
+          response.destroy();
           fail(error);
           return;
         }

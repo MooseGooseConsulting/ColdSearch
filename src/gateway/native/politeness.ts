@@ -36,7 +36,7 @@ export class HostGate {
       throwIfCancelled(signal);
       const last = this.lastDone.get(host);
       const wait = last === undefined ? 0 : last + this.delayMs - this.now();
-      if (wait > 0) await this.sleep(wait);
+      if (wait > 0) await this.pause(wait, signal);
       throwIfCancelled(signal);
       ran = true;
       return await task();
@@ -45,6 +45,30 @@ export class HostGate {
       if (this.tails.get(host) === tail) this.tails.delete(host);
       this.forgetIdleHosts();
       release();
+    }
+  }
+
+  /**
+   * Sleep through the politeness pause, or stop as soon as `signal` fires.
+   * The caller checks the signal afterwards: an aborted call must not be seen
+   * as a request that ran, and must not hold its host's queue for the rest of
+   * a pause nobody is waiting for.
+   */
+  private async pause(ms: number, signal?: AbortSignal): Promise<void> {
+    if (!signal) {
+      await this.sleep(ms);
+      return;
+    }
+    if (signal.aborted) return;
+    let onAbort!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      onAbort = () => resolve();
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      await Promise.race([this.sleep(ms), aborted]);
+    } finally {
+      signal.removeEventListener("abort", onAbort);
     }
   }
 

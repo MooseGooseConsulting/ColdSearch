@@ -130,6 +130,31 @@ test("a call reaches the right upstream tool and leaves a ledger line with the k
   assert.equal(statSync(path.join(dir, "ledger.jsonl")).mode & 0o777, 0o600);
 });
 
+test("a ledger that already exists with a permissive mode is tightened to the mode a new one is created with", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const existing = path.join(dir, "ledger.jsonl");
+  // As an install from before the mode, or a hand-made file, leaves it.
+  writeFileSync(existing, "", { mode: 0o644 });
+  const fresh = path.join(dir, "fresh.jsonl");
+  const { connector } = fakeUpstreams({ exa: { tools: [tool("web_search_exa")], call: async () => ok({ results: [] }) } });
+  const callOnce = async (ledgerPath) => {
+    const core = new GatewayCore(makeConfig(dir, { exa: { keys: ["env:KEY_A"] } }, { ledger: ledgerPath }), { connector, resolveKey });
+    await core.callTool("exa__web_search_exa", { query: "kept private" }, ctx);
+  };
+
+  await callOnce(existing);
+  await callOnce(fresh);
+
+  assert.match(readFileSync(existing, "utf8"), /kept private/, "the appended entry is in the existing ledger");
+  assert.equal(
+    statSync(existing).mode & 0o777,
+    statSync(fresh).mode & 0o777,
+    "an existing ledger ends at the mode a newly created one gets"
+  );
+  // Windows reports every writable file with the same mode, so only POSIX can tell 0600 from 0644.
+  if (process.platform !== "win32") assert.equal(statSync(existing).mode & 0o777, 0o600);
+});
+
 test("redaction removes a longer secret whole when a shorter one is a substring of it", () => {
   const longer = "sk-live-abcdef1234567890";
   const shorter = "abcdef";

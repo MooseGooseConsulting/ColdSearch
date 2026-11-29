@@ -280,8 +280,11 @@ files, up to 20 sitemap files. A sitemap is read by its declared XML
 namespaces, a `<loc>` inside an XML comment is not an entry, and a relative
 location is resolved against the file that holds it. It returns the URLs on
 the same site, once each. When the site has no sitemap it fetches the given
-URL once and returns that page's same-site links, with `source: "links"`. It
-never calls a provider.
+URL once and returns that page's same-site links, with `source: "links"`. A
+sitemap cut at the 20 MiB byte cap, or a map the agent cancels, returns what
+was read with `truncated: true`; a sitemap the site listed but the gateway
+could not read is reported as such, not as a site without one. It never calls
+a provider.
 
 "Same site" means the same hostname and port, ignoring a leading `www.` and
 the difference between http and https. `include_subdomains` adds hostnames
@@ -327,7 +330,8 @@ the start page, then the pages it links to in page order, then theirs, down to
   the request in flight is dropped, no further request is made, and no further
   page is sent to the paid fallback. A paid call already forwarded is not
   recalled. The ledger line has `ok: false` and `error: "cancelled by the
-  client"`. `coldsearch_fetch` and `coldsearch_map` stop the same way.
+  client"`. `coldsearch_fetch` and `coldsearch_map` stop the same way;
+  `coldsearch_map` returns the URLs it had read, marked `truncated`.
 
 `skipped` reasons: `robots_disallowed`, `robots_unreachable`, `needs_fallback`,
 `paid_cap_reached`, `paid_fallback_failed`, `fetch_failed`,
@@ -380,7 +384,8 @@ Choose the ledger, key-state file, and payload directory with `ledger`,
 omit arguments from ledger entries or `log_payloads = false` to stop saving
 request and response bodies.
 
-One JSON line per attempt, in a file created with mode 0600:
+One JSON line per attempt, in a file created with mode 0600; an existing
+ledger whose mode is wider is tightened to 0600 on the next write:
 
 ```json
 {"ts":"2026-11-27T08:35:21.757Z","session":"…","client":"claude-code/2.1","upstream":"tavily","tool":"tavily_search","key":"env:TAVILY_API_KEY","attempt":2,"ok":true,"duration_ms":1267,"args":"{\"query\":\"…\"}","result_bytes":4211}

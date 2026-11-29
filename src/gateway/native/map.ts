@@ -68,6 +68,12 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
         continue;
       }
       const body = await unpackIfGzip(fetched.body, SITEMAP_MAX_BYTES);
+      // A sitemap cut at the byte cap can end mid-`<loc>`: the list built from
+      // it is incomplete, and the answer must not claim the site's list is not.
+      if (fetched.truncated) {
+        notes.push(`${location}: sitemap cut at the ${SITEMAP_MAX_BYTES}-byte cap; its list is incomplete.`);
+        truncated = true;
+      }
       const sitemap = parseSitemap(decodeBody(body, {}));
       read.push(location);
       // Locations are resolved against the file they appear in, so a relative
@@ -78,6 +84,13 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
         for (const loc of sitemap.locs) add(loc, location);
       }
     } catch (error) {
+      // A cancelled call is not a sitemap failure: stop reading files, keep
+      // the URLs the earlier ones gave, and let the ledger line say the call
+      // was cancelled. Marking the list incomplete keeps the result honest.
+      if (signal?.aborted) {
+        truncated = true;
+        break;
+      }
       notes.push(`${location}: ${(error as Error).message}`);
     }
   }
@@ -89,11 +102,22 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
     const page = await readPage(runtime.net, site.href, signal);
     if (page.problem) {
       const { reason, detail } = page.problem;
+      // A sitemap the site listed but the gateway could not read is not a site
+      // without one: the failure belongs to the sitemap, not to the page read
+      // after it, and the agent is told which of the two happened.
+      const listed = notes.length > 0;
       return {
         ok: false,
-        error: `no sitemap; page ${reason}`,
+        error: `${listed ? "sitemap unreadable" : "no sitemap"}; page ${reason}`,
         result: jsonResult(
-          { url: site.href, error: reason, detail: `The site lists no sitemap, and its page could not be read for links. ${detail}`, notes },
+          {
+            url: site.href,
+            error: reason,
+            detail: listed
+              ? `The site's sitemap could not be read (${notes[0]}), and its page could not be read for links either. ${detail}`
+              : `The site lists no sitemap, and its page could not be read for links. ${detail}`,
+            notes,
+          },
           undefined,
           true
         ),

@@ -267,6 +267,16 @@ test("a table does not extract text from hidden rows or cells", () => {
   assert.match(table.markdown(), /\| Plan \| Pages \|/);
 });
 
+test("the visible-text count leaves out exactly what the renderer leaves out, so hidden filler does not pass as content", () => {
+  const filler = "invisible filler ".repeat(40);
+  const page = readHtml(
+    `<body><p>Short.</p><div hidden>${filler}</div><span aria-hidden="true">${filler}</span><p style="display: none">${filler}</p><nav>${filler}</nav></body>`,
+    "https://example.com/"
+  );
+  assert.equal(page.textChars, "Short.".length, "hidden, aria-hidden, display:none and navigation text is not content");
+  assert.equal(page.textChars, page.text().length, "the count is the text the renderer would keep");
+});
+
 test("a table that would multiply rows by columns is cut and says so, instead of allocating the padded grid", () => {
   const BUDGET = 5000;
   // 64 KB of HTML here produced 12 MB of markdown before the cell budget.
@@ -387,6 +397,9 @@ test("the fallback detector does not mistake an ordinary page for a wall", () =>
   // Served as 200 with next to no text, a CAPTCHA is the whole page.
   const gate = `<html><body><p>Verify you are human.</p><script src="https://js.hcaptcha.com/1/api.js"></script></body></html>`;
   assert.equal(needsFallback({ status: 200, headers: {}, body: gate, html: html(gate) })?.reason, "challenge_page");
+  // Hidden filler is not text: a page of it is as hollow as one with none, however much markup says otherwise.
+  const hollowWithFiller = `<html><body><div id="root"></div><div hidden>${"placeholder ".repeat(400)}</div>${"<!-- padding -->".repeat(200)}</body></html>`;
+  assert.equal(needsFallback({ status: 200, headers: {}, body: hollowWithFiller, html: html(hollowWithFiller) })?.reason, "no_text");
   // The challenge itself is recognised whatever the status and however it is dressed.
   const dressed = `<html><body><p>${"Please wait while we check your browser. ".repeat(20)}</p><script>window._cf_chl_opt={cvId:'3'};</script></body></html>`;
   assert.equal(needsFallback({ status: 200, headers: {}, body: dressed, html: html(dressed) })?.reason, "challenge_page");
@@ -540,9 +553,15 @@ test("a body past the 5 MiB cap is cut and marked truncated, counted after decom
   }
 });
 
-test("a body the caller did not ask for is destroyed, not drained in the background", async () => {
-  const CHUNKS = 96;
-  const CHUNK = Buffer.alloc(256 * 1024, 0x2e); // 24 MiB
+/**
+ * A server that writes `chunks` of `size` bytes and keeps going after its
+ * headers, so a client that drains a body it does not want keeps downloading.
+ * `finished` resolves with how much it sent and whether it wrote all of it:
+ * "finish" means the server was read out, "close" without "finish" means the
+ * client hung up.
+ */
+async function startEndlessResponse(chunks, size) {
+  const CHUNK = Buffer.alloc(size, 0x2e);
   let sent = 0;
   let settle;
   const finished = new Promise((resolve) => (settle = resolve));
@@ -554,15 +573,13 @@ test("a body the caller did not ask for is destroyed, not drained in the backgro
       done = true;
       settle({ sent, complete });
     };
-    // A response that keeps writing after its headers: "finish" means the server
-    // wrote all of it, "close" without "finish" means the client hung up.
     res.on("finish", () => finish(true));
     res.on("close", () => finish(false));
     res.writeHead(200, { "Content-Type": "text/plain", Connection: "close" });
-    let chunk = 0;
+    let written = 0;
     const pump = () => {
-      while (!done && chunk < CHUNKS) {
-        chunk++;
+      while (!done && written < chunks) {
+        written++;
         sent++;
         if (!res.write(CHUNK)) {
           res.once("drain", pump);
@@ -574,9 +591,21 @@ test("a body the caller did not ask for is destroyed, not drained in the backgro
     pump();
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    url: new URL(`http://127.0.0.1:${server.address().port}/large`),
+    finished,
+    close: () => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+test("a body the caller did not ask for is destroyed, not drained in the background", async () => {
+  const CHUNKS = 96; // 24 MiB of 256 KiB chunks
+  const site = await startEndlessResponse(CHUNKS, 256 * 1024);
   try {
-    const port = server.address().port;
-    const target = { url: new URL(`http://127.0.0.1:${port}/large`), resolvedAddress: "127.0.0.1", family: 4 };
+    const target = { url: site.url, resolvedAddress: "127.0.0.1", family: 4 };
     const response = await requestValidated(target, {
       label: "Test fetch",
       headers: { Connection: "close" },
@@ -588,14 +617,43 @@ test("a body the caller did not ask for is destroyed, not drained in the backgro
     });
     assert.deepEqual({ status: response.status, body: response.body.length }, { status: 200, body: 0 });
     const ended = await Promise.race([
-      finished,
+      site.finished,
       new Promise((_, reject) => setTimeout(() => reject(new Error("the connection stayed open after the body was skipped")), 5_000)),
     ]);
     assert.equal(ended.complete, false, "the client hung up instead of reading the 24 MiB it declined");
     assert.ok(ended.sent < CHUNKS, `the server had sent ${ended.sent} of ${CHUNKS} chunks`);
   } finally {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    await site.close();
+  }
+});
+
+test("a body whose response check threw is destroyed too, not drained in the background", async () => {
+  const CHUNKS = 96;
+  const site = await startEndlessResponse(CHUNKS, 256 * 1024);
+  try {
+    const target = { url: site.url, resolvedAddress: "127.0.0.1", family: 4 };
+    await assert.rejects(
+      requestValidated(target, {
+        label: "Test fetch",
+        headers: { Connection: "close" },
+        timeoutMs: 5_000,
+        maxBytes: 5 * 1024 * 1024,
+        overflow: "truncate",
+        // A caller's check that cannot answer has decided nothing will read the body.
+        inspect: () => {
+          throw new Error("the caller's check failed");
+        },
+      }),
+      /the caller's check failed/
+    );
+    const ended = await Promise.race([
+      site.finished,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("the connection stayed open after the check failed")), 5_000)),
+    ]);
+    assert.equal(ended.complete, false, "the client hung up instead of reading the 24 MiB it cannot use");
+    assert.ok(ended.sent < CHUNKS, `the server had sent ${ended.sent} of ${CHUNKS} chunks`);
+  } finally {
+    await site.close();
   }
 });
 
@@ -923,6 +981,88 @@ test("coldsearch_map falls back to one fetch of the page for same-site links whe
   }
 });
 
+test("a map cancelled while reading a later sitemap keeps the URLs the earlier files gave, and does not call it a sitemap error", async () => {
+  const controller = new AbortController();
+  const routes = {};
+  const site = await startSite(routes);
+  const u = site.url;
+  const index = (locs) => `<?xml version="1.0"?><sitemapindex>${locs.map((loc) => `<sitemap><loc>${loc}</loc></sitemap>`).join("")}</sitemapindex>`;
+  const urlset = (locs) => `<?xml version="1.0"?><urlset>${locs.map((loc) => `<url><loc>${loc}</loc></url>`).join("")}</urlset>`;
+  Object.assign(routes, {
+    "/robots.txt": { type: "text/plain", body: `User-agent: *\nSitemap: ${u("/index.xml")}\n` },
+    "/index.xml": { type: "application/xml", body: index([u("/one.xml"), u("/two.xml"), u("/three.xml")]) },
+    "/one.xml": { type: "application/xml", body: urlset([u("/kept")]) },
+    // The agent gives up while this file is being read.
+    "/two.xml": { type: "application/xml", body: urlset([u("/lost")]), onServe: () => controller.abort() },
+    "/three.xml": { type: "application/xml", body: urlset([u("/never")]) },
+  });
+  try {
+    const { core, ledger } = makeGateway({ site });
+    const result = await core.native.call("coldsearch_map", { url: u("/") }, { ...ctx, signal: controller.signal });
+    assert.equal(result.isError, undefined, "what was collected before the cancellation is returned");
+    const map = meta(result);
+    assert.deepEqual(map.urls, [u("/kept")]);
+    assert.equal(map.truncated, true, "the list is incomplete and says so");
+    assert.equal(map.notes, undefined, "a cancellation is not a sitemap failure");
+    assert.deepEqual(
+      site.requests().filter((event) => event.endsWith(".xml")),
+      ["GET site.test/index.xml", "GET site.test/one.xml", "GET site.test/two.xml"],
+      "no file is requested after the cancellation"
+    );
+    const entry = ledger().find((line) => line.upstream === "coldsearch");
+    assert.deepEqual({ ok: entry.ok, error: entry.error }, { ok: false, error: "cancelled by the client" }, "the ledger line records the cancellation");
+  } finally {
+    await site.close();
+  }
+});
+
+test("a sitemap body cut at the byte cap is reported as incomplete instead of passed off as the site's whole list", async () => {
+  // 21 MiB decompressed, gzipped so the bytes on the wire stay small: what the
+  // gateway sees is a sitemap larger than its 20 MiB cap.
+  const filler = "x".repeat(21 * 1024 * 1024);
+  const routes = {};
+  const site = await startSite(routes);
+  Object.assign(routes, {
+    "/robots.txt": { type: "text/plain", body: `User-agent: *\nSitemap: ${site.url("/sitemap.xml")}\n` },
+    "/sitemap.xml": {
+      type: "application/xml",
+      headers: { "Content-Encoding": "gzip" },
+      body: gzipSync(`<?xml version="1.0"?><urlset><url><loc>${site.url("/kept")}</loc><lastmod>${filler}</lastmod></url></urlset>`),
+    },
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const map = meta(await core.native.call("coldsearch_map", { url: site.url("/") }, ctx));
+    assert.deepEqual(map.urls, [site.url("/kept")], "the entries the cut body did contain are kept");
+    assert.equal(map.truncated, true);
+    assert.match(map.notes.join(" "), /sitemap cut at the \d+-byte cap; its list is incomplete/);
+  } finally {
+    await site.close();
+  }
+});
+
+test("a map whose listed sitemap could not be read says so, instead of blaming the page for listing none", async () => {
+  const routes = {};
+  const site = await startSite(routes);
+  Object.assign(routes, {
+    "/robots.txt": { type: "text/plain", body: `User-agent: *\nSitemap: ${site.url("/sitemap.xml")}\n` },
+    "/sitemap.xml": { status: 500, body: "<h1>oops</h1>" },
+    "/start": { status: 404, body: "<h1>Not found</h1>" },
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const result = await core.native.call("coldsearch_map", { url: site.url("/start") }, ctx);
+    assert.equal(result.isError, true);
+    const map = meta(result);
+    assert.equal(map.error, "http_404");
+    assert.match(map.detail, /sitemap could not be read \(http:\/\/site\.test:\d+\/sitemap\.xml: HTTP 500\)/, "the sitemap failure is named");
+    assert.doesNotMatch(map.detail, /lists no sitemap/, "the site did list a sitemap; it failed");
+    assert.deepEqual(map.notes, [`${site.url("/sitemap.xml")}: HTTP 500`]);
+  } finally {
+    await site.close();
+  }
+});
+
 // --- crawl -------------------------------------------------------------------
 
 const page = (title, links = []) =>
@@ -1163,6 +1303,35 @@ test("the host gate keeps one host's requests in order and does not make another
   now += 60;
   await gate.run("a.example.com", task("a3", 0));
   assert.equal(log.at(-3), "sleep 40");
+});
+
+test("a cancelled call stops waiting out the politeness pause the moment the signal fires", async () => {
+  let now = 0;
+  const sleeps = [];
+  // A pause that only the test can end: the point is that the signal ends it first.
+  const gate = new HostGate(60_000, () => now, () => new Promise((resolve) => sleeps.push(resolve)));
+  await gate.run("a.example.com", async () => "first");
+
+  const controller = new AbortController();
+  const waiting = gate.run("a.example.com", async () => "second", controller.signal);
+  // Let the call reach the pause before the agent gives up: that is the wait the pause must notice.
+  for (let tick = 0; tick < 100 && sleeps.length === 0; tick++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sleeps.length, 1, "the second call is in its pause");
+
+  const outcome = Promise.race([
+    waiting.then(
+      () => "ran",
+      (error) => error.message
+    ),
+    new Promise((resolve) => setTimeout(() => resolve("still waiting out the 60 s pause"), 100)),
+  ]);
+  controller.abort();
+  assert.equal(await outcome, "cancelled by the client");
+
+  // The cancelled call gave up its turn instead of holding the host's queue.
+  for (const resolve of sleeps.splice(0)) resolve();
+  now += 60_000;
+  assert.equal(await gate.run("a.example.com", async () => "third"), "third");
 });
 
 test("in a crawl, pages that need fallback are skipped unless paid fallback is allowed, and then only max_paid_pages of them are bought", async () => {

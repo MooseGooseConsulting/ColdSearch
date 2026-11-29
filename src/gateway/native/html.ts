@@ -38,8 +38,6 @@ const DROPPED = new Set([
   "script", "style", "noscript", "template", "nav", "svg", "canvas", "iframe", "object", "embed",
   "select", "option", "datalist", "button", "input", "textarea", "dialog", "head",
 ]);
-/** Elements whose text is not visible to a reader, for the visible-text count. */
-const INVISIBLE = new Set(["script", "style", "noscript", "template", "svg", "head"]);
 /** Elements that start a new block. Anything else is inline. */
 const BLOCK = new Set([
   "html", "body", "main", "article", "section", "div", "header", "footer", "aside", "figure", "figcaption",
@@ -450,7 +448,7 @@ export function readHtml(html: string, pageUrl: string): HtmlPage {
   return {
     title,
     links,
-    textChars: collapse(rawText(body, (element) => INVISIBLE.has(element.tagName))).length,
+    textChars: collapse(rawText(body, dropped)).length,
     emptyAppRoot,
     noscriptAsksForJavascript,
     markdown: () => render(false),

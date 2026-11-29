@@ -193,10 +193,17 @@ export class Ledger {
    */
   append(entry: LedgerEntry): void {
     try {
-      const fresh = !existsSync(this.path);
-      if (fresh) mkdirSync(dirname(this.path), { recursive: true });
+      if (!existsSync(this.path)) mkdirSync(dirname(this.path), { recursive: true });
       appendFileSync(this.path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-      if (fresh) chmodSync(this.path, 0o600);
+      // `mode` above applies only when the file is created. A ledger that
+      // already existed, or was made by hand, may be readable by other local
+      // users, and the line just appended is as private as a new file's, so
+      // its mode is tightened to the created-file mode every time.
+      try {
+        chmodSync(this.path, 0o600);
+      } catch {
+        // A file this process may write but not chmod is still worth writing to.
+      }
     } catch (error) {
       process.stderr.write(`coldsearch gateway: ledger write failed (${(error as Error).message})\n`);
     }
