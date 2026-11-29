@@ -446,8 +446,9 @@ keys = ["doppler:EXA_API_KEY"]
 - `require_one_of` lists arguments of which the call must supply at least
   one: `"listScrapers" = { require_one_of = ["dataset_id", "domain"] }`. A
   call that supplies none, after defaults are filled in, is refused before any
-  request with an error naming them; `null` and an empty string count as left
-  out. It is for a tool whose answer without a filter is too large to return.
+  request with an error naming them; `null`, a blank string (after trimming),
+  an empty list and an empty object count as left out. It is for a tool whose
+  answer without a filter is too large to return.
 - When several patterns match one tool, all apply in the order written: the
   first `default` for an argument wins, the lowest `max` wins, and every
   `require_one_of` must be met.

@@ -422,7 +422,7 @@ test("the Bright Data scraper catalogue is never asked for whole", async () => {
   const core = new GatewayCore(makeConfig(dir, { brightdata: block("brightdata") }), { connector, resolveKey });
 
   // Unfiltered, the vendor's answer is several megabytes: the call is refused before it is made.
-  for (const args of [undefined, {}, { domain: "" }, { dataset_id: null }]) {
+  for (const args of [undefined, {}, { domain: "" }, { domain: "   " }, { dataset_id: null }, { dataset_id: [] }, { dataset_id: {} }]) {
     const refused = await core.callTool("brightdata__listScrapers", args, ctx);
     assert.equal(refused.isError, true, JSON.stringify(args));
     assert.match(refused.content[0].text, /^brightdata__listScrapers needs "dataset_id" or "domain": this gateway does not make the call without one of them\./);
@@ -431,9 +431,11 @@ test("the Bright Data scraper catalogue is never asked for whole", async () => {
 
   await core.callTool("brightdata__listScrapers", { domain: "example.com" }, ctx);
   await core.callTool("brightdata__listScrapers", { dataset_id: "gd_example" }, ctx);
+  await core.callTool("brightdata__listScrapers", { dataset_id: ["x"] }, ctx);
   assert.deepEqual(calls, [
     { name: "listScrapers", args: { domain: "example.com" } },
     { name: "listScrapers", args: { dataset_id: "gd_example" } },
+    { name: "listScrapers", args: { dataset_id: ["x"] } },
   ]);
 
   // A block may set the same guard, and a block's pin table replaces the preset's, guard included.

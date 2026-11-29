@@ -182,6 +182,21 @@ function parentOf(
 }
 
 /**
+ * Whether a required argument counts as supplied. A value that reaches the
+ * upstream as nothing does not: `null`, a string of only whitespace, an empty
+ * list, and an empty object. List-valued query parameters emit no parameter
+ * when empty, and a vendor's own serializer may be the one that drops it, so
+ * the guard rejects every empty shape rather than trusting one.
+ */
+function suppliesArgument(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string") return value.trim() !== "";
+  if (Array.isArray(value)) return value.length > 0;
+  if (isPlainObject(value)) return Object.keys(value).length > 0;
+  return true;
+}
+
+/**
  * Apply an upstream's argument pins to one call. Every pin whose pattern
  * matches the tool applies, in config order. A default fills an argument the
  * agent left out (so the first matching pin's default wins); a max lowers a
@@ -191,11 +206,12 @@ function parentOf(
  *
  * `refusal` is set, and the call must not be made, in two cases. A pin's
  * `requireOneOf` names arguments and the call, after defaults, supplies none
- * of them (`null` and an empty string count as left out). Or a capped
- * argument is present and cannot be compared with the cap: it holds
- * something that is not a number (`null` included), or an argument on its
- * dotted path holds something that is not an object. Forwarding such a call
- * would hand the decision to the upstream's own default.
+ * of them (`null`, a blank string, an empty list and an empty object count as
+ * left out). Or a capped argument is present and cannot be compared with the
+ * cap: it holds something that is not a number (`null` included), or an
+ * argument on its dotted path holds something that is not an object.
+ * Forwarding such a call would hand the decision to the upstream's own
+ * default.
  */
 function applyPins(
   upstream: UpstreamConfig,
@@ -217,8 +233,7 @@ function applyPins(
   for (const required of pins.flatMap((pin) => (pin.requireOneOf?.length ? [pin.requireOneOf] : []))) {
     const supplied = required.some((path) => {
       const keys = path.split(".");
-      const given = parentOf(out, keys, false).parent?.[keys[keys.length - 1]];
-      return given !== undefined && given !== null && given !== "";
+      return suppliesArgument(parentOf(out, keys, false).parent?.[keys[keys.length - 1]]);
     });
     if (!supplied) {
       const names = required.map((path) => `"${path}"`).join(" or ");
