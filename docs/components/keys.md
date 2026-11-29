@@ -86,6 +86,11 @@ If the answer has no numeric `balance`, every Serper account reads as unknown
 with the note `account response has no balance`, and `keys rotate serper`
 refuses to choose until you pass `--to`.
 
+A usage request follows a redirect only while it stays on the provider's
+origin. A provider that answers with a redirect to another host is reported as
+unknown instead, so the key's header is never sent anywhere the configured
+`base_url` did not name.
+
 For `exa` and `parallel` the pool keys are not read from Doppler at all. When
 `[keys] ledger` is set, status shows what the [gateway](gateway.md) ledger
 recorded against each key reference instead: the sum of `cost.usd` and the
@@ -200,7 +205,7 @@ What rotate will not do:
 | The slot holds a key of its own that no pool secret stores itself | Writes nothing, exit 1. A pool secret that references the slot follows it after the write, so it is not a copy; store the key under a pool name first |
 | The target secret is missing or empty | Error before any write. A slot pointing at a missing secret hands consumers the literal text `${NAME}` |
 | The target resolves to text holding an unresolved `${...}` reference | Writes nothing, exit 1. Doppler can return the reference text when its destination was deleted; consumers would receive that text instead of a key |
-| The target is a reference back to the slot (`KEY_1` = `${SLOT}`) | Writes nothing, exit 1. Pointing the slot at it would make the slot refer to itself |
+| The target is a reference back to the slot, directly or through other secrets (`KEY_1` = `${KEY_2}`, `KEY_2` = `${SLOT}`) | Writes nothing, exit 1. The chain is followed to the slot; pointing the slot at any part of it would make the slot refer to itself |
 
 Rotate reads the target's stored text and resolved value before it reports
 `unchanged`, reports a dry run, or writes, so a slot already pointing at a

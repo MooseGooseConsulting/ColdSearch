@@ -195,7 +195,8 @@ function assertNoLeak(box, ...outputs) {
 function memoryStore(secrets, { ignoreWrites = false } = {}) {
   const writes = [];
   const reads = [];
-  const resolve = (text) => text.replace(/\$\{([A-Z0-9_]+)\}/g, (whole, name) => (name in secrets ? resolve(secrets[name]) : whole));
+  const resolve = (text, depth = 0) =>
+    text.replace(/\$\{([A-Z0-9_]+)\}/g, (whole, name) => (name in secrets && depth < 5 ? resolve(secrets[name], depth + 1) : whole));
   const need = (name) => {
     if (!(name in secrets)) throw new Error(`Could not read ${name}: not found`);
     return secrets[name];
@@ -310,6 +311,53 @@ test("a reader that cannot read says why without quoting the key or the response
   assert.match(reasons.at(-1).unknown, /usage endpoint unreachable/);
   for (const reason of reasons) {
     assert.ok(!reason.unknown.includes("test-key-"), reason.unknown);
+  }
+});
+
+test("a usage redirect is followed only on its own origin, so a provider's key header cannot reach another host", async () => {
+  const elsewhere = [];
+  const other = createServer((req, res) => {
+    elsewhere.push({ url: req.url, headers: req.headers });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ balance: 999 }));
+  });
+  await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const otherUrl = `http://127.0.0.1:${other.address().port}`;
+
+  const hops = [];
+  const origin = createServer((req, res) => {
+    hops.push({ url: req.url, headers: req.headers });
+    if (req.url === "/same/account") {
+      res.writeHead(302, { Location: "/same/account-2" });
+      return res.end();
+    }
+    if (req.url === "/same/account-2") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ balance: 2420 }));
+    }
+    if (req.url === "/cross/account") {
+      res.writeHead(302, { Location: `${otherUrl}/account` });
+      return res.end();
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end("{}");
+  });
+  await new Promise((resolve) => origin.listen(0, "127.0.0.1", resolve));
+  const originUrl = `http://127.0.0.1:${origin.address().port}`;
+  try {
+    // A redirect that stays on the provider's origin is followed, key and all.
+    assert.deepEqual(await readAllowance("serper", KEYS.SERPER_API_KEY_1, `${originUrl}/same`), { remaining: 2420, limit: null, unit: "credits" });
+    assert.deepEqual(hops.map((hop) => hop.url), ["/same/account", "/same/account-2"]);
+    assert.equal(hops[1].headers["x-api-key"], KEYS.SERPER_API_KEY_1);
+
+    // A redirect to another origin is not followed, so the custom key header never reaches it.
+    const reading = await readAllowance("serper", KEYS.SERPER_API_KEY_1, `${originUrl}/cross`);
+    assert.match(String(reading.unknown), /redirected to another origin/);
+    assert.equal(elsewhere.length, 0, "the second origin received a request");
+    for (const request of elsewhere) assert.equal(request.headers["x-api-key"], undefined);
+  } finally {
+    await new Promise((resolve) => origin.close(resolve));
+    await new Promise((resolve) => other.close(resolve));
   }
 });
 
@@ -948,6 +996,56 @@ test("rotate treats a pool reference back to the slot as an alias, not as a stor
   assert.equal(moved.was, "its own value, the same as EXA_API_KEY_1");
   assert.deepEqual(copy.writes, [{ name: "EXA_API_KEY", value: "${EXA_API_KEY_2}" }]);
   assert.equal(copy.secrets.EXA_API_KEY_1, "test-key-slot-own-3333");
+});
+
+test("rotate refuses a target that reaches the slot through a reference chain, not just one that names it", async () => {
+  const config = resolveKeysConfig({
+    exa: { slot: "EXA_API_KEY", pool: ["EXA_API_KEY_1", "EXA_API_KEY_2"], project: "example-project", config: "prd", policy: "in-order" },
+  }).providers[0];
+
+  // EXA_API_KEY_2 does not name the slot, but follows EXA_ALIAS to it. It
+  // resolves to a usable key today, so the direct-reference guard alone would
+  // write the slot onto it and leave both secrets referring to each other.
+  const chained = memoryStore({
+    EXA_API_KEY: "${EXA_API_KEY_1}",
+    EXA_API_KEY_1: KEYS.EXA_API_KEY_1,
+    EXA_API_KEY_2: "${EXA_ALIAS}",
+    EXA_ALIAS: "${EXA_API_KEY}",
+  });
+  for (const dryRun of [true, false]) {
+    const refused = await rotateSlot(config, { to: "EXA_API_KEY_2", dryRun }, chained);
+    assert.equal(refused.outcome, "refused");
+    assert.equal(refused.target, "EXA_API_KEY_2");
+    assert.match(refused.why, /EXA_API_KEY_2 is a reference chain that leads back to EXA_API_KEY/);
+  }
+  assert.equal(chained.writes.length, 0);
+
+  // A longer chain is followed to the end, not just one hop.
+  const longer = memoryStore({
+    EXA_API_KEY: "${EXA_API_KEY_1}",
+    EXA_API_KEY_1: KEYS.EXA_API_KEY_1,
+    EXA_API_KEY_2: "${EXA_ALIAS_1}",
+    EXA_ALIAS_1: "${EXA_ALIAS_2}",
+    EXA_ALIAS_2: "${EXA_API_KEY}",
+  });
+  const deep = await rotateSlot(config, { to: "EXA_API_KEY_2" }, longer);
+  assert.equal(deep.outcome, "refused");
+  assert.match(deep.why, /leads back to EXA_API_KEY/);
+  assert.equal(longer.writes.length, 0);
+
+  // A chain that loops elsewhere never reaches the slot; it is reported as the
+  // unresolved reference it is, and the walk still ends.
+  const looping = memoryStore({
+    EXA_API_KEY: "${EXA_API_KEY_1}",
+    EXA_API_KEY_1: KEYS.EXA_API_KEY_1,
+    EXA_API_KEY_2: "${EXA_ALIAS_1}",
+    EXA_ALIAS_1: "${EXA_ALIAS_2}",
+    EXA_ALIAS_2: "${EXA_ALIAS_1}",
+  });
+  const loop = await rotateSlot(config, { to: "EXA_API_KEY_2" }, looping);
+  assert.equal(loop.outcome, "refused");
+  assert.match(loop.why, /unresolved reference/);
+  assert.equal(looping.writes.length, 0);
 });
 
 test("a ledger holding text but no readable entry is reported as not read, unlike an empty ledger", async () => {

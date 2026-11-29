@@ -1,5 +1,5 @@
 import type { KeyProviderConfig } from "./config.js";
-import { dopplerStore, referenceTo, referencedSecret } from "./doppler.js";
+import { dopplerStore, referenceTo, referencedSecret, type SecretStore } from "./doppler.js";
 import { keysError } from "./errors.js";
 import { hasBalanceEndpoint } from "./readers.js";
 import {
@@ -23,6 +23,29 @@ function targetProblem(target: string, value: string): string | null {
 
 /** The pool member a policy settled on, or why it settled on none. */
 export type RotationChoice = { target: string; why: string } | { target: null; why: string };
+
+/**
+ * True when `name` is the slot, or is a same-config reference that leads to it
+ * through any number of other same-config references. Writing `${TARGET}` to
+ * the slot when the target's chain reaches the slot would make the slot refer
+ * to itself, directly or in a cycle. A chain that loops elsewhere ends the
+ * walk without a match; a link that cannot be read does too, leaving the
+ * target's own resolution to report it.
+ */
+async function chainReachesSlot(store: SecretStore, name: string, slot: string): Promise<boolean> {
+  const seen = new Set<string>();
+  let current: string | undefined = name;
+  while (current !== undefined && !seen.has(current)) {
+    if (current === slot) return true;
+    seen.add(current);
+    try {
+      current = referencedSecret(await store.getRaw(current));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 function periodEnd(account: AccountStatus): number | undefined {
   const time = account.period_end ? Date.parse(account.period_end) : Number.NaN;
@@ -133,13 +156,14 @@ export interface RotationResult {
  *
  * Nothing is written when no account qualifies, when the slot cannot be read,
  * when the target is not a credential (it resolves to an empty value, to
- * unresolved reference text, or to a reference back to the slot), or when the
- * slot holds a value of its own that no pool secret stores itself (writing a
- * reference over it would lose that key). The target is read before
- * `unchanged`, `dry-run` and the write, so a slot already pointing at broken
- * reference text is reported rather than confirmed. Afterwards the slot must
- * store the reference and resolve to the target's value; otherwise this
- * throws, naming the slot to check.
+ * unresolved reference text, or to a reference that leads back to the slot,
+ * directly or through other secrets), or when the slot holds a value of its
+ * own that no pool secret stores itself (writing a reference over it would
+ * lose that key). The target is read before `unchanged`, `dry-run` and the
+ * write, so a slot already pointing at broken reference text is reported
+ * rather than confirmed. Afterwards the slot must store the reference and
+ * resolve to the target's value; otherwise this throws, naming the slot to
+ * check.
  */
 export async function rotateSlot(
   config: KeyProviderConfig,
@@ -198,10 +222,13 @@ export async function rotateSlot(
   // pointing at reference text that resolves to nothing is still broken, and
   // the text must not be written over a working slot either.
   const targetRaw = await store.getRaw(target);
-  if (referencedSecret(targetRaw) === config.slot) {
+  const pointedAt = referencedSecret(targetRaw);
+  if (pointedAt !== undefined && (await chainReachesSlot(store, pointedAt, config.slot))) {
     return result(
       "refused",
-      `${target} is a reference back to ${config.slot}; pointing the slot at it would make the slot refer to itself`,
+      pointedAt === config.slot
+        ? `${target} is a reference back to ${config.slot}; pointing the slot at it would make the slot refer to itself`
+        : `${target} is a reference chain that leads back to ${config.slot}; pointing the slot at it would make the slot refer to itself`,
       was
     );
   }

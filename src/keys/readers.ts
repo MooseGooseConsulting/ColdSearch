@@ -32,6 +32,12 @@ export const USAGE_BASE_URLS: Partial<Record<KeyProvider, string>> = {
 
 const TIMEOUT_MS = 15_000;
 
+/** Status codes that carry a redirect, followed by hand so the key stays on one origin. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/** How many same-origin redirects a usage request follows before it is given up on. */
+const MAX_REDIRECTS = 5;
+
 function num(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -49,19 +55,56 @@ function field(value: unknown, name: string): unknown {
  * be had. The key travels in a request header only, and the reason is built
  * from the status code or the transport error with the key redacted; the
  * response body is never quoted.
+ *
+ * Redirects are followed by hand, only while they stay on the origin of the
+ * URL first asked. Following one to another host would hand that host the
+ * credential header, which for a custom header such as Serper's `X-API-KEY`
+ * would expose the account's key; an off-origin redirect is therefore
+ * reported as unknown instead.
  */
 async function getJson(url: string, headers: Record<string, string>, key: string): Promise<unknown | AllowanceUnknown> {
-  let response: Response;
+  let origin: string;
   try {
-    response = await fetch(url, {
-      headers: { Accept: "application/json", "User-Agent": APP_USER_AGENT, ...headers },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch (error) {
-    const err = error as Error & { cause?: { code?: string } };
-    const detail = err.name === "TimeoutError" ? "timed out" : err.cause?.code ?? err.message;
-    return { unknown: redact(`usage endpoint unreachable (${detail})`, [key]) };
+    origin = new URL(url).origin;
+  } catch {
+    return { unknown: "usage endpoint URL is not valid" };
   }
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  let target = url;
+  for (let redirects = 0; ; redirects++) {
+    let response: Response;
+    try {
+      response = await fetch(target, {
+        headers: { Accept: "application/json", "User-Agent": APP_USER_AGENT, ...headers },
+        signal,
+        redirect: "manual",
+      });
+    } catch (error) {
+      const err = error as Error & { cause?: { code?: string } };
+      const detail = err.name === "TimeoutError" ? "timed out" : err.cause?.code ?? err.message;
+      return { unknown: redact(`usage endpoint unreachable (${detail})`, [key]) };
+    }
+    if (!REDIRECT_STATUSES.has(response.status)) return await readResponse(response);
+    // Release the redirect answer before the next hop.
+    if (response.body) await response.body.cancel().catch(() => undefined);
+    const location = response.headers.get("location");
+    if (!location) return { unknown: `usage endpoint returned HTTP ${response.status} without a Location` };
+    let next: URL;
+    try {
+      next = new URL(location, target);
+    } catch {
+      return { unknown: "usage endpoint returned an invalid Location" };
+    }
+    if (next.origin !== origin) {
+      return { unknown: `usage endpoint redirected to another origin (${next.origin}), so the key was not sent there` };
+    }
+    if (redirects >= MAX_REDIRECTS) return { unknown: `usage endpoint redirected more than ${MAX_REDIRECTS} times` };
+    target = next.href;
+  }
+}
+
+/** A response that is not a redirect: its JSON body, or why it is not an allowance. */
+async function readResponse(response: Response): Promise<unknown | AllowanceUnknown> {
   if (response.status === 401 || response.status === 403) {
     return { unknown: `key rejected by the usage endpoint (HTTP ${response.status})` };
   }
