@@ -37,8 +37,10 @@ interface Operation {
   queryParams: QueryParameter[];
   /** `in: header` parameters, by the wire header name the document gives. */
   headerParams: HeaderParameter[];
-  /** Body properties lifted to top-level arguments, or undefined when the body is passed as `body`. */
+  /** Body properties lifted to top-level arguments, or undefined when the body is passed as an argument. */
   bodyFields?: string[];
+  /** The argument that carries an unlifted body, chosen so it collides with no parameter name. */
+  bodyArg?: string;
   /** The operation declares a JSON body. */
   hasBody: boolean;
   /** The document requires the body (`requestBody.required`), not merely allows it. */
@@ -189,6 +191,7 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
       if (content && !jsonBody) continue;
       const bodySchema = jsonBody?.schema as Json | undefined;
       let bodyFields: string[] | undefined;
+      let bodyArg: string | undefined;
       if (bodySchema) {
         const bodyProps = bodySchema.properties as Json | undefined;
         const liftable =
@@ -198,8 +201,16 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
           Object.assign(properties, bodyProps);
           if (bodyRequired) for (const key of (bodySchema.required as string[] | undefined) ?? []) required.push(key);
         } else {
-          properties.body = bodySchema;
-          if (bodyRequired) required.push("body");
+          // A parameter may already own the name `body`; the unlifted body then
+          // takes the same location-qualified name a colliding parameter would,
+          // so the two values keep separate arguments and each goes where it
+          // belongs. `bodyArg` is what `callTool` reads the body from.
+          bodyArg = "body";
+          if (takenArguments.has(bodyArg)) bodyArg = "body_body";
+          for (let n = 2; takenArguments.has(bodyArg); n++) bodyArg = `body_body_${n}`;
+          takenArguments.add(bodyArg);
+          properties[bodyArg] = bodySchema;
+          if (bodyRequired) required.push(bodyArg);
         }
       }
 
@@ -221,6 +232,7 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
         queryParams,
         headerParams,
         bodyFields,
+        bodyArg,
         hasBody: Boolean(bodySchema),
         bodyRequired,
       });
@@ -614,7 +626,9 @@ function queryPairs(param: QueryParameter, value: unknown): [string, string][] {
  * - A `requestBody` is sent as JSON when the call supplies it. A body the
  *   document only allows is left off the request entirely; one it requires is
  *   always sent, as `{}` when it is lifted and the call supplies no fields. An
- *   unlifted required body the call omits is refused.
+ *   unlifted required body the call omits is refused. An unlifted body is the
+ *   `body` argument, or `body_body` when a path, query or header parameter
+ *   already uses that name, so each value has its own argument.
  * - Two parameters that share a wire name in different locations become
  *   `<name>` and `<name>_<location>` arguments, each sent only where it
  *   belongs.
@@ -716,21 +730,23 @@ export async function connectOpenApi(upstream: UpstreamConfig, keyValue: string)
       if (operation.hasBody) {
         const elsewhere = new Set([...operation.pathParams, ...operation.queryParams, ...operation.headerParams].map((param) => param.arg));
         // A lifted body is built from the call's non-parameter arguments; an
-        // unlifted one is `body`. For a lifted body the call cannot say
-        // "absent" separately from "empty": a required body is then sent as
-        // `{}` (or the supplied fields), and an optional one with no fields
+        // unlifted one is its own argument (`bodyArg`: `body`, unless a
+        // parameter already took that name). For a lifted body the call cannot
+        // say "absent" separately from "empty": a required body is then sent
+        // as `{}` (or the supplied fields), and an optional one with no fields
         // supplied sends no body at all. An unlifted body the call omits is
         // refused when the document requires it, rather than sent incomplete.
         const entries = operation.bodyFields ? Object.entries(args).filter(([key]) => !elsewhere.has(key)) : undefined;
+        const unlifted = operation.bodyArg === undefined ? undefined : args[operation.bodyArg];
         if (entries) {
           if (entries.length > 0 || operation.bodyRequired) {
             body = JSON.stringify(Object.fromEntries(entries));
             headers.set("Content-Type", "application/json");
           }
-        } else if (args.body === undefined || args.body === null) {
+        } else if (unlifted === undefined || unlifted === null) {
           if (operation.bodyRequired) return errorText(`Missing required request body for "${name}".`);
         } else {
-          body = JSON.stringify(args.body);
+          body = JSON.stringify(unlifted);
           headers.set("Content-Type", "application/json");
         }
       }

@@ -1206,6 +1206,43 @@ test("an optional request body is neither required nor sent, and a required one 
   }
 });
 
+test("an unlifted body whose name is a parameter's keeps its own argument", async () => {
+  const dir = tempDir();
+  const seen = [];
+  const server = await listen((req, res, body) => {
+    seen.push({ url: req.url, headers: { ...req.headers }, body });
+    res.setHeader("Content-Type", "application/json");
+    res.end("{}");
+  });
+  try {
+    const spec = writeSpec(dir, "spec.json", {
+      paths: {
+        "/search": {
+          post: {
+            operationId: "search",
+            parameters: [{ name: "body", in: "query", schema: { type: "string" } }],
+            requestBody: { required: true, content: { "application/json": { schema: { type: "array", items: { type: "string" } } } } },
+          },
+        },
+      },
+    });
+    const core = new GatewayCore(makeConfig(dir, { api: api(server.url, spec) }), { resolveKey });
+    const [search] = await core.listTools();
+    assert.deepEqual(Object.keys(search.tool.inputSchema.properties), ["body", "body_body"]);
+    assert.equal(search.tool.inputSchema.properties.body.type, "string", "the query parameter keeps its own schema");
+    assert.deepEqual(search.tool.inputSchema.properties.body_body, { type: "array", items: { type: "string" } });
+    assert.deepEqual(search.tool.inputSchema.required, ["body_body"], "the required body is the body argument, not the query");
+
+    const result = await core.callTool("api__search", { body: "filter", body_body: ["a", "b"] }, ctx);
+    assert.equal(result.isError, undefined);
+    assert.equal(seen.length, 1);
+    assert.equal(new URL(seen[0].url, "http://127.0.0.1").searchParams.get("body"), "filter");
+    assert.deepEqual(JSON.parse(seen[0].body), ["a", "b"]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("an operation whose body is not JSON is withheld from discovery", async () => {
   const dir = tempDir();
   const jsonBody = { content: { "application/json": { schema: { type: "object", properties: { q: { type: "string" } } } } } };

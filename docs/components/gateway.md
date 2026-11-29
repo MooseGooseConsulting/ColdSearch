@@ -208,9 +208,15 @@ could not succeed.
 
 `requestBody.required` decides whether a call may leave the body out. An
 optional body is sent only when the call supplies one of its arguments; a call
-that supplies none sends no body at all. A required body is always sent: a
-body passed as `body` is refused when the call omits it, and a lifted body is
-sent as `{}` when the call supplies none of its fields.
+that supplies none sends no body at all. A required body is always sent: an
+unlifted one is refused when the call omits it, and a lifted body is sent as
+`{}` when the call supplies none of its fields.
+
+A body that cannot be lifted — an array, or an object whose property name a
+parameter already uses — is passed as the `body` argument. When a path, query
+or header parameter already uses that name, the body argument becomes
+`body_body` (`body_body_2` if that too is taken), so the two values are
+supplied independently and each goes to its own place on the request.
 
 ### Query parameters
 
