@@ -278,6 +278,20 @@ test("fault classification and cost extraction follow the vendors' documented sh
   assert.equal(extractCost(ok({ results: [] })), undefined);
 });
 
+test("every SKILL.md with name and description is served, whatever its body says about its own status", () => {
+  // The decision behind skills/search-routing: a skill that calls itself
+  // provisional is still served, and the marker is advice to its reader.
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  mkdirSync(path.join(dir, "skills", "provisional"), { recursive: true });
+  writeFileSync(
+    path.join(dir, "skills", "provisional", "SKILL.md"),
+    "---\nname: provisional\ndescription: A provisional routing rule.\n---\n\n# Provisional (DRAFT, untested)\n\nMeasure me.\n"
+  );
+  const skills = loadSkills(path.join(dir, "skills"));
+  assert.deepEqual(skills.map((skill) => skill.name), ["provisional"]);
+  assert.match(skills[0].body, /^# Provisional \(DRAFT, untested\)/);
+});
+
 test("an agent connected over MCP sees namespaced tools, can call them, and can read the curated skill", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
   mkdirSync(path.join(dir, "skills", "search-routing"), { recursive: true });
@@ -379,6 +393,67 @@ test("the HTTP gateway serves MCP at /mcp, rejects a wrong token, and refuses a 
     assert.ok(tools.some((entry) => entry.name === "exa__web_search_exa"));
     const result = await client.callTool({ name: "exa__web_search_exa", arguments: { query: "q" } });
     assert.match(result.content[0].text, /fine/);
+    await client.close();
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+/** Wait for `check` to hold; fails naming it when it never does. */
+async function until(check, what) {
+  for (let i = 0; i < 500; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`never saw ${what}`);
+}
+
+test("a request in flight holds the idle timer off, and the session closes once it is idle", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const idleMs = 500;
+  let entered;
+  const insideTool = new Promise((resolve) => (entered = resolve));
+  let release;
+  const toolGate = new Promise((resolve) => (release = resolve));
+  const { connector } = fakeUpstreams({
+    exa: {
+      tools: [tool("web_search_exa")],
+      call: async () => {
+        entered();
+        await toolGate;
+        return ok({ slow: true });
+      },
+    },
+  });
+  const core = new GatewayCore(makeConfig(dir, { exa: { keys: ["env:KEY_A"] } }), { connector, resolveKey });
+  const notes = [];
+  const server = await startHttpGateway(core, [], {
+    host: "127.0.0.1",
+    port: 0,
+    token: "gateway-token",
+    sessionIdleMs: idleMs,
+    note: (message) => notes.push(message),
+  });
+  const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
+  const reaped = () => notes.filter((line) => line.includes("closed after"));
+  try {
+    const client = new Client({ name: "slow-agent", version: "1.0.0" });
+    await client.connect(
+      new StreamableHTTPClientTransport(url, { requestInit: { headers: { Authorization: "Bearer gateway-token" } } })
+    );
+    const call = client.callTool({ name: "exa__web_search_exa", arguments: { query: "slow" } });
+    await Promise.race([
+      insideTool,
+      new Promise((_resolve, reject) => setTimeout(() => reject(new Error("the tool call never reached the gateway")), 5000)),
+    ]);
+    // Three deadlines pass while the request is still running: none may close it.
+    await new Promise((resolve) => setTimeout(resolve, idleMs * 3));
+    assert.deepEqual(reaped(), []);
+    release();
+    assert.match((await call).content[0].text, /slow/);
+    // The deadline applies again the moment the request returns.
+    await until(() => reaped().length > 0, "the idle session close");
     await client.close();
   } finally {
     server.closeAllConnections();

@@ -175,11 +175,13 @@ export interface HttpGatewayOptions {
  * without a token also answers only requests whose `Host` names loopback, so
  * a page that resolves its own hostname here (DNS rebinding) is refused.
  *
- * An MCP session with no request for `sessionIdleMs` is closed and its entry
- * removed, so an agent that disappears without a DELETE does not hold a
- * transport and server forever; the closure is reported through `note`. A
- * token-protected bind on a non-loopback address warns through `note` that
- * the token crosses the network in cleartext: TLS belongs in front.
+ * An MCP session idle for `sessionIdleMs` is closed and its entry removed, so
+ * an agent that disappears without a DELETE does not hold a transport and
+ * server forever; the closure is reported through `note`. Idle means the last
+ * request finished that long ago: a request in flight, however long its tool
+ * call runs, is never closed under. A token-protected bind on a non-loopback
+ * address warns through `note` that the token crosses the network in
+ * cleartext: TLS belongs in front.
  */
 export async function startHttpGateway(
   core: GatewayCore,
@@ -210,14 +212,21 @@ export async function startHttpGateway(
   const idleMs = options.sessionIdleMs ?? SESSION_IDLE_MS;
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const idleTimers = new Map<string, NodeJS.Timeout>();
+  /** Requests each session is serving right now; its idle timer is off while this is above zero. */
+  const inFlight = new Map<string, number>();
   const forgetSession = (id: string): void => {
     clearTimeout(idleTimers.get(id));
     idleTimers.delete(id);
+    inFlight.delete(id);
     sessions.delete(id);
   };
   const armIdleTimer = (id: string, transport: StreamableHTTPServerTransport): void => {
     if (sessions.get(id) !== transport) return;
     clearTimeout(idleTimers.get(id));
+    idleTimers.delete(id);
+    // A request in flight is activity however long its tool call runs, so it
+    // holds the timer off; endSessionRequest arms it when the last one returns.
+    if ((inFlight.get(id) ?? 0) > 0) return;
     const timer = setTimeout(() => {
       idleTimers.delete(id);
       if (sessions.get(id) !== transport) return;
@@ -228,6 +237,19 @@ export async function startHttpGateway(
     }, idleMs);
     timer.unref();
     idleTimers.set(id, timer);
+  };
+  /** Hold the idle timer off for the length of one request, so a slow call is never reaped. */
+  const beginSessionRequest = (id: string, transport: StreamableHTTPServerTransport): void => {
+    if (sessions.get(id) !== transport) return;
+    clearTimeout(idleTimers.get(id));
+    idleTimers.delete(id);
+    inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
+  };
+  const endSessionRequest = (id: string, transport: StreamableHTTPServerTransport): void => {
+    const rest = (inFlight.get(id) ?? 0) - 1;
+    if (rest > 0) inFlight.set(id, rest);
+    else inFlight.delete(id);
+    armIdleTimer(id, transport);
   };
   const api = createGatewayApi(core, {
     keys: options.keys,
@@ -288,9 +310,21 @@ export async function startHttpGateway(
     const sessionKey = typeof sessionId === "string" ? sessionId : undefined;
     const existing = sessionKey ? sessions.get(sessionKey) : undefined;
     if (existing && sessionKey) {
-      await existing.handleRequest(req, res);
-      // Requests are the only activity a session has: push its idle deadline out.
-      armIdleTimer(sessionKey, existing);
+      if (req.method === "GET") {
+        // A listen stream carries no work: it neither suspends the idle timer
+        // nor resets it, so a client that only holds one is still closed idle.
+        await existing.handleRequest(req, res);
+        armIdleTimer(sessionKey, existing);
+        return;
+      }
+      // A POST or a DELETE carries the work: a tool call can run for minutes, so
+      // the timer is off while it runs and re-armed when it returns.
+      beginSessionRequest(sessionKey, existing);
+      try {
+        await existing.handleRequest(req, res);
+      } finally {
+        endSessionRequest(sessionKey, existing);
+      }
       return;
     }
     if (sessionKey) {

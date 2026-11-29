@@ -3,12 +3,14 @@ name: search-routing
 description: Use before any web search, page fetch, crawl, or vendor research-agent call through this gateway. Picks the cheapest tool that fits the job and spreads usage across provider allowances.
 ---
 
-# Search routing (DRAFT, untested)
+# Search routing
 
-Status: first draft, 2026-11-27. The prices and tool names come from vendor
-documentation read that day; no rule here has been measured against real agent
-runs yet. When a rule misfires, say so in a "Rule feedback" line at the end of
-your answer.
+Status: provisional, 2026-11-27. The gateway serves this skill to every agent
+that connects, so read it as the default to start from, not a fixed policy: its
+prices and tool names come from vendor documentation read that day, and no rule
+here has been measured against real agent runs yet. When a rule misfires, say so
+in a "Rule feedback" line at the end of your answer and follow what the run
+showed.
 
 Tool names below are gateway names: `<upstream>__<tool>`. In lazy mode, call
 them through `coldsearch_call_tool`.
