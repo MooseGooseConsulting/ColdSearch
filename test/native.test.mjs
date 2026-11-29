@@ -587,7 +587,7 @@ test("a body past the 5 MiB cap is cut and marked truncated, counted after decom
  * "finish" means the server was read out, "close" without "finish" means the
  * client hung up.
  */
-async function startEndlessResponse(chunks, size) {
+async function startEndlessResponse(chunks, size, headers = {}) {
   const CHUNK = Buffer.alloc(size, 0x2e);
   let sent = 0;
   let settle;
@@ -602,7 +602,7 @@ async function startEndlessResponse(chunks, size) {
     };
     res.on("finish", () => finish(true));
     res.on("close", () => finish(false));
-    res.writeHead(200, { "Content-Type": "text/plain", Connection: "close" });
+    res.writeHead(200, { "Content-Type": "text/plain", Connection: "close", ...headers });
     let written = 0;
     const pump = () => {
       while (!done && written < chunks) {
@@ -679,6 +679,34 @@ test("a body whose response check threw is destroyed too, not drained in the bac
     ]);
     assert.equal(ended.complete, false, "the client hung up instead of reading the 24 MiB it cannot use");
     assert.ok(ended.sent < CHUNKS, `the server had sent ${ended.sent} of ${CHUNKS} chunks`);
+  } finally {
+    await site.close();
+  }
+});
+
+test("a body that fails to decompress closes the connection instead of leaving the stream open", async () => {
+  const CHUNKS = 96;
+  // The server declares gzip and sends bytes that are not gzip: the decoder
+  // fails on the first chunk.
+  const site = await startEndlessResponse(CHUNKS, 256 * 1024, { "Content-Encoding": "gzip" });
+  try {
+    const target = { url: site.url, resolvedAddress: "127.0.0.1", family: 4 };
+    await assert.rejects(
+      requestValidated(target, {
+        label: "Test fetch",
+        headers: { Connection: "close" },
+        timeoutMs: 5_000,
+        maxBytes: 5 * 1024 * 1024,
+        overflow: "truncate",
+        decompress: true,
+      }),
+      Error
+    );
+    const ended = await Promise.race([
+      site.finished,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("the connection stayed open after the decompression failed")), 2_000)),
+    ]);
+    assert.equal(ended.complete, false, "the client hung up instead of leaving the undecodable stream open");
   } finally {
     await site.close();
   }
@@ -1014,6 +1042,26 @@ test("coldsearch_map resolves relative sitemap and index locations against the f
     assert.equal(map.source, "sitemap");
     assert.deepEqual(map.urls, [site.url("/a"), site.url("/b")], "not resolved against the page the agent started from");
     assert.deepEqual(map.sitemaps, [site.url("/sitemaps/index.xml"), site.url("/sitemaps/pages.xml")]);
+  } finally {
+    await site.close();
+  }
+});
+
+test("a sitemap that redirects resolves its relative entries against the file it landed on", async () => {
+  const routes = {};
+  const site = await startSite(routes);
+  Object.assign(routes, {
+    "/robots.txt": { type: "text/plain", body: `User-agent: *\nSitemap: ${site.url("/a/sitemap.xml")}\n` },
+    // Listed under /a/, served from /b/: "pages.xml" means /b/pages.xml.
+    "/a/sitemap.xml": { status: 301, headers: { Location: "/b/map.xml" }, body: "" },
+    "/b/map.xml": { type: "application/xml", body: `<?xml version="1.0"?><urlset><url><loc>pages.xml</loc></url></urlset>` },
+    "/start": `<p>${"Welcome. ".repeat(40)}</p>`,
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const map = meta(await core.native.call("coldsearch_map", { url: site.url("/start") }, ctx));
+    assert.deepEqual(map.urls, [site.url("/b/pages.xml")], "resolved under /b/, where the sitemap now lives");
+    assert.deepEqual(map.sitemaps, [site.url("/b/map.xml")], "the file that was read is the one it landed on");
   } finally {
     await site.close();
   }

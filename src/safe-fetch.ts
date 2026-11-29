@@ -280,15 +280,24 @@ export function requestValidated(target: ValidatedFetchTarget, options: PinnedRe
       },
       (response) => {
         const status = response.statusCode ?? 0;
+        /**
+         * Nothing more will be read from this body. Close both ends rather than
+         * leaving the socket and its buffered body to the call's timeout: a
+         * decoder that fails on a truncated or hostile stream still has a
+         * response behind it that the server is writing to.
+         */
+        const broken = (error: Error): void => {
+          response.destroy();
+          request.destroy();
+          fail(error);
+        };
         let wantBody: void | false;
         try {
           wantBody = options.inspect?.(status, response.headers);
         } catch (error) {
-          // The caller's own check failed, so nothing will read this body.
-          // Destroy it rather than draining it: a response that keeps
-          // streaming must not outlive the call, as for a declined body.
-          response.destroy();
-          fail(error);
+          // The caller's own check failed, so nothing will read this body,
+          // however much of it is still streaming.
+          broken(error as Error);
           return;
         }
         if (wantBody === false) {
@@ -312,7 +321,7 @@ export function requestValidated(target: ValidatedFetchTarget, options: PinnedRe
                   ? zlib.createBrotliDecompress()
                   : undefined;
           if (decoder) {
-            response.on("error", fail);
+            response.on("error", broken);
             source = response.pipe(decoder);
           }
         }
@@ -339,7 +348,7 @@ export function requestValidated(target: ValidatedFetchTarget, options: PinnedRe
           succeed({ status, headers: response.headers, body: Buffer.concat(chunks), truncated: false });
         });
 
-        source.on("error", fail);
+        source.on("error", broken);
       }
     );
 

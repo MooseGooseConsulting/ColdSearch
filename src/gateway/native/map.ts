@@ -80,15 +80,16 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
         truncated = true;
       }
       const sitemap = parseSitemap(decodeBody(body, {}));
-      read.push(location);
-      // Locations are resolved against the file they appear in, so a relative
-      // entry in an index or a page list points where the site meant it to.
+      read.push(fetched.finalUrl);
+      // Locations are resolved against the file that holds them, after any
+      // redirect: a sitemap that moved to another directory must not send its
+      // relative entries back to the directory it was listed under.
       if (sitemap.kind === "index") {
         // Appended one at a time: an index can list more locations than one
         // `push(...locs)` call takes arguments for.
-        for (const loc of sitemap.locs) queue.push(pageUrl(loc, location)?.href ?? loc);
+        for (const loc of sitemap.locs) queue.push(pageUrl(loc, fetched.finalUrl)?.href ?? loc);
       } else {
-        for (const loc of sitemap.locs) add(loc, location);
+        for (const loc of sitemap.locs) add(loc, fetched.finalUrl);
       }
     } catch (error) {
       // A cancelled call is not a sitemap failure: stop reading files, keep
