@@ -470,7 +470,11 @@ test("no preset exposes a tool that takes a list of paid runs in one call", asyn
     }
   }
 
-  assert.deepEqual(exposedOf("tinyfishapi").sort(), ["batchCancelRuns", "cancelRunById", "getBrowserContextProfile", "getRunById", "getStepHtml", "run"]);
+  assert.deepEqual(exposedOf("tinyfishapi").sort(), ["batchCancelRuns", "cancelRunById", "getBrowserContextProfile", "getRunById", "getStepHtml", "runAsync"]);
+  // A block that does not opt out of curation, or name runBatch itself, does not get it back.
+  for (const extra of [{}, { exclude: [] }, { include: ["*"] }]) {
+    assert.ok(!exposedOf("tinyfishapi", extra).includes("runBatch"), `tinyfishapi exposes runBatch under ${JSON.stringify(extra)}`);
+  }
   const { connector, calls } = fakeUpstream(OFFERED.tinyfishapi);
   const config = makeConfig(tempDir(), { tinyfishapi: block("tinyfishapi") });
   const [report] = await listUpstreamTools(config, { connector, resolveKey });
@@ -482,6 +486,27 @@ test("no preset exposes a tool that takes a list of paid runs in one call", asyn
   );
   assert.equal(refused.isError, true);
   assert.deepEqual(calls, [], "a batch of runs reached the upstream");
+});
+
+test("the synchronous TinyFish run is withheld; the asynchronous start returns the run id", async () => {
+  const { connector, calls } = fakeUpstream(OFFERED.tinyfishapi);
+  const config = makeConfig(tempDir(), { tinyfishapi: block("tinyfishapi") });
+  const core = new GatewayCore(config, { connector, resolveKey });
+  const names = (await core.listTools()).map((entry) => entry.name);
+  assert.ok(names.includes("tinyfishapi__runAsync"));
+  assert.ok(!names.includes("tinyfishapi__run"));
+
+  const refused = await core.callTool("tinyfishapi__run", { url: "https://example.com", goal: "g" }, ctx);
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /is not offered by this gateway/);
+  assert.deepEqual(calls, [], "the synchronous run reached the upstream");
+
+  const started = await core.callTool("tinyfishapi__runAsync", { url: "https://example.com", goal: "g" }, ctx);
+  assert.equal(started.isError, undefined);
+  assert.deepEqual(calls, [{ name: "runAsync", args: { url: "https://example.com", goal: "g" } }]);
+
+  const [report] = await listUpstreamTools(config, { connector, resolveKey });
+  assert.deepEqual(report.hidden.find((entry) => entry.tool === "run"), { tool: "run", reason: "unusable" });
 });
 
 test("whatever a preset lets an agent start, it lets the agent cancel", () => {

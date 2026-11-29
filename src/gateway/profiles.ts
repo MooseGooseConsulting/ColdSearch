@@ -405,10 +405,15 @@ export const UPSTREAM_PRESETS: Record<string, UpstreamProfile> = {
     auth: "header",
     authName: "X-API-Key",
     authPrefix: "",
-    include: ["run", "getRunById", "cancelRunById", "batchCancelRuns", "getStepHtml", "getBrowserContextProfile"],
+    include: ["runAsync", "getRunById", "cancelRunById", "batchCancelRuns", "getStepHtml", "getBrowserContextProfile"],
     includeNote:
-      "the REST operations the hosted MCP server (tinyfish) has no tool for and an agent can use, and the two that cancel a run",
+      "the REST operations an agent can use on its own: runAsync, which returns the run id at once, the run and step reads, and the two that cancel a run. The synchronous run is left out: the gateway's five-minute request deadline can cut it off after TinyFish has done the work, before the response carrying the run id arrives",
     hide: [
+      {
+        reason: "unusable",
+        patterns: ["run"],
+        note: "the synchronous run waits for the automation, and the gateway's five-minute request deadline can cut it off after TinyFish has done the work, before the response carrying the run id arrives; runAsync returns the id at once and getRunById polls it",
+      },
       {
         reason: "spend",
         patterns: ["runBatch"],
