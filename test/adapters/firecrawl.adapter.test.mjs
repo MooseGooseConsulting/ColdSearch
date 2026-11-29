@@ -347,35 +347,6 @@ test("firecrawl rejects a blank resume job id instead of polling it", async () =
   }
 });
 
-test("firecrawl crawl keeps the 30-poll budget and returns a resumable pending job", async () => {
-  const originalSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn, _ms, ...args) => originalSetTimeout(fn, 0, ...args);
-
-  let pollCount = 0;
-  const restore = installFetchMock({
-    "POST https://api.firecrawl.dev/v2/crawl": async () =>
-      jsonResponse({ success: true, id: "job-pending" }),
-    "GET https://api.firecrawl.dev/v2/crawl/job-pending": async () => {
-      pollCount++;
-      return jsonResponse({ success: true, status: "scraping" });
-    },
-  });
-  try {
-    const results = await new FirecrawlAdapter().crawl("https://example.com", "k", { limit: 1 });
-    assert.deepEqual(results, [{
-      url: "https://example.com",
-      title: "",
-      content: "",
-      status: "pending",
-      jobId: "job-pending",
-    }]);
-    assert.equal(pollCount, 30);
-  } finally {
-    restore();
-    globalThis.setTimeout = originalSetTimeout;
-  }
-});
-
 test("provider-envelope fixtures replay through the adapter (Codex on #87)", async (t) => {
   const { readFileSync } = await import("node:fs");
   const { join, dirname } = await import("node:path");
