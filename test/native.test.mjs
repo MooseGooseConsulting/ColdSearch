@@ -1117,6 +1117,42 @@ test("a map whose listed sitemap could not be read says so, instead of blaming t
   }
 });
 
+test("a sitemap index of 130,000 files is drained by an index pointer, not by spread pushes and shifting", async () => {
+  const CHILDREN = 130_000;
+  const routes = {};
+  const site = await startSite(routes);
+  // Every entry names the same file: the queue is still 130,000 long, and the
+  // same child must be read once.
+  const sitemaps = `<sitemap><loc>${site.url("/child.xml")}</loc></sitemap>`.repeat(CHILDREN);
+  Object.assign(routes, {
+    "/robots.txt": { type: "text/plain", body: `User-agent: *\nSitemap: ${site.url("/index.xml")}\n` },
+    "/index.xml": { type: "application/xml", body: `<?xml version="1.0"?><sitemapindex>${sitemaps}</sitemapindex>` },
+    "/child.xml": { type: "application/xml", body: `<?xml version="1.0"?><urlset><url><loc>${site.url("/kept")}</loc></url></urlset>` },
+  });
+  try {
+    const { core } = makeGateway({ site });
+    const started = performance.now();
+    const result = await core.native.call("coldsearch_map", { url: site.url("/") }, ctx);
+    const took = performance.now() - started;
+
+    // 130,000 locs is past the argument limit of one `push(...locs)` and, moved
+    // one shift() at a time, about nine seconds of queue moves for no work.
+    assert.equal(result.isError, undefined, "the index is read, not lost to a RangeError");
+    const map = meta(result);
+    assert.deepEqual(map.urls, [site.url("/kept")]);
+    assert.deepEqual(map.sitemaps, [site.url("/index.xml"), site.url("/child.xml")], "the index and the file it repeats");
+    assert.equal(map.truncated, false);
+    assert.deepEqual(
+      site.requests().filter((event) => event.endsWith(".xml")),
+      ["GET site.test/index.xml", "GET site.test/child.xml"],
+      "a file listed 130,000 times is requested once"
+    );
+    assert.ok(took < 5_000, `the map took ${Math.round(took)} ms; a linear drain is far under the bound`);
+  } finally {
+    await site.close();
+  }
+});
+
 // --- crawl -------------------------------------------------------------------
 
 const page = (title, links = []) =>

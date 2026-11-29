@@ -50,9 +50,14 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
   const queue = robots.rules.sitemaps.length > 0 ? [...robots.rules.sitemaps] : [`${site.origin}/sitemap.xml`];
   const read: string[] = [];
   const visited = new Set<string>();
-  while (queue.length > 0 && !truncated) {
+  // Read by index, not `shift()`: an index can list hundreds of thousands of
+  // files inside the byte cap, and every shift moves the rest of the queue, so
+  // draining it one at a time is quadratic. The pointer also keeps locations
+  // queued while the loop runs, as a nested index adds them.
+  let next = 0;
+  while (next < queue.length && !truncated) {
     throwIfCancelled(signal);
-    const location = pageUrl(queue.shift()!, site)?.href;
+    const location = pageUrl(queue[next++], site)?.href;
     if (!location || visited.has(location)) continue;
     if (visited.size >= MAX_SITEMAP_FILES) {
       notes.push(`Stopped after ${MAX_SITEMAP_FILES} sitemap files; more are listed.`);
@@ -79,7 +84,9 @@ export const runMap: NativeHandler = async (runtime, args, context) => {
       // Locations are resolved against the file they appear in, so a relative
       // entry in an index or a page list points where the site meant it to.
       if (sitemap.kind === "index") {
-        queue.push(...sitemap.locs.map((loc) => pageUrl(loc, location)?.href ?? loc));
+        // Appended one at a time: an index can list more locations than one
+        // `push(...locs)` call takes arguments for.
+        for (const loc of sitemap.locs) queue.push(pageUrl(loc, location)?.href ?? loc);
       } else {
         for (const loc of sitemap.locs) add(loc, location);
       }
