@@ -1,11 +1,12 @@
 # MCP gateway
 
-`coldsearch mcp` is one MCP server that agents connect to in place of each
-search provider's own. It offers every operation of the providers' APIs as a
-tool and adds four things: it holds the keys, it records every call in full,
-it hands agents the curated skills in `skills/`, and it fetches, maps and
-crawls ordinary pages itself so that provider credit is spent only on what
-plain HTTP cannot do.
+`coldsearch mcp` is intended to run once on the internal network. Agents
+connect to its authenticated HTTP `/mcp` endpoint. The gateway serves approved
+tools and skills and owns credentials, tool configuration, and the call
+ledger. It offers every operation of the providers' APIs as a tool, records
+every call in full, and fetches, maps and crawls ordinary pages itself so that
+provider credit is spent only on what plain HTTP cannot do. Providers still
+perform the searches and return their native results.
 
 Status: first version (2026-11-27). Verified live against Exa, Firecrawl,
 Parallel and Tavily through their API documents, and Bright Data and TinyFish
@@ -13,6 +14,45 @@ through their hosted MCP servers. context.dev has a preset taken from its
 documentation and has not been run. The native tools are covered by tests
 against a local server and were run by hand once against three public sites;
 the paid fallback has only been run against a fake upstream.
+
+## Target serving paths
+
+| What the provider publishes | How ColdSearch serves it |
+|------------------------------|--------------------------|
+| Runnable MCP server | Run an approved version on our infrastructure and connect the gateway to that deployment. |
+| API specification or documented HTTP operations | Use a pinned local specification or a local adapter and call the provider's HTTP API directly. |
+| Hosted-only MCP | Capture its tool contract for review. Implement selected operations against a supported provider API where possible. Operations without a usable API remain unavailable until there is a locally controlled implementation. |
+| One or more skills | Review and serve an approved version of each selected skill, including the files it needs. |
+
+Track tool and skill artifacts by provider and variant. One provider may
+publish several overlapping MCP servers, API surfaces, or skills.
+
+## Provider update workflow
+
+1. A scheduled or manually triggered job downloads published releases, API
+   specifications, and skills. For hosted-only MCPs, it captures discovery
+   metadata such as `tools/list`. Store the source and version or digest of
+   the candidate. Keep credentials out of the capture.
+2. Compare the candidate with the approved version. Flag added or removed
+   tools, changes to descriptions, schemas or defaults, changed endpoints,
+   authentication and required configuration, and changes to skill text or
+   referenced files. Show which enabled variants and operations changed.
+3. Review the diff and validate affected calls against their pinned contract.
+   Promote approved artifacts together and retain the previous versions for
+   rollback. The job's discovery output cannot change what deployed agents
+   can list or call until approval and deployment.
+
+## Draft deployment
+
+The current draft implements the shared endpoint, API and MCP connector
+paths, key handling, call records, and local skill files. Pinning, automated
+change reports, and enforcing the approved runtime paths are planned. The
+prototype can still forward calls to vendor-hosted MCP servers and refresh
+tool lists or specifications from remote URLs.
+
+For a trial of the intended API path, supply a local reviewed OpenAPI file
+instead of relying on a preset's remote specification. Put the file at the
+configured path before starting the service.
 
 ## Two kinds of upstream
 
@@ -47,15 +87,8 @@ Operator messages go to stderr. In stdio mode stdout carries the protocol.
 
 ```toml
 [gateway]
-mode = "all"                      # or "lazy"; see below
-# ledger = "~/.config/coldsearch/gateway-ledger.jsonl"
-# state  = "~/.config/coldsearch/gateway-state.json"
-# skills_dir = "<package>/skills"
-# log_arguments = true            # false keeps tool arguments out of the ledger
-# log_payloads = true             # false stops saving full requests and responses
-# payload_dir = "<ledger directory>/gateway-payloads"
-# exhausted_cooldown = "6h"       # how long an out-of-credit key is skipped
-# tool_list_ttl = "10m"
+mode = "lazy"
+# skills_dir = "<directory of approved skills>"
 
 [gateway.upstreams.exa]
 keys = ["doppler:EXA_API_KEY", "doppler:EXA_API_KEY_2"]
@@ -122,6 +155,18 @@ tools (about 6.5 KB; five and under 2 KB with the native tools turned off), and
 the agent finds an upstream tool by keyword, reads its schema, then calls it by
 name. `--mode` overrides the config per process, so
 one config can serve both kinds of client.
+
+## Rollout criteria
+
+- Serve tool listings, skills, and sample calls for the initial provider
+  set from approved artifacts, with vendor-hosted MCP and remote schema
+  fetching disabled on the runtime path.
+- Change an upstream contract and skill in a test. Verify the update job
+  reports both changes while the deployed catalog and skills remain pinned.
+- Connect multiple harnesses to the same authenticated endpoint. Verify that
+  a provider call and its outcome can be traced through the gateway ledger.
+- Record the fate of each in-use legacy entry point and update the active
+  documentation before removing obsolete commands or components.
 
 ## Native tools
 
@@ -307,9 +352,8 @@ first, and the agent gets one error naming the upstream if all fail.
 
 Out-of-credit is recognized from the providers' documented signals: HTTP 402,
 Tavily's 432, and their error codes. An `openapi` upstream returns a non-2xx
-response as an error that starts with the status code. For `mcp` upstreams it
-is also recognized in small JSON error objects returned as successful results,
-which is how Tavily's MCP server reports an exhausted plan. A rate-limit error
+response as an error that starts with the status code. MCP responses can
+also carry quota failures in a structured error object. A rate-limit error
 (429) is passed back to the agent and does not skip a key.
 
 A key reference is resolved again after the secret cache expires
@@ -318,6 +362,11 @@ If its value changed, the next call reconnects with the new value, so swapping
 a key in the secret store takes effect without restarting the gateway.
 
 ## Ledger
+
+Choose the ledger, key-state file, and payload directory with `ledger`,
+`state`, and `payload_dir` in `[gateway]`. Set `log_arguments = false` to
+omit arguments from ledger entries or `log_payloads = false` to stop saving
+request and response bodies.
 
 One JSON line per attempt, in a file created with mode 0600:
 
