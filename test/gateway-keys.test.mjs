@@ -89,7 +89,7 @@ test("a key written into the gateway config as a value is refused, without repea
   const literal = "made-up-literal-value-000000";
   const upstream = (keys) => ({ upstreams: { fake: { url: "https://mcp.example.com/mcp", keys } } });
 
-  for (const keys of [[literal], ["env:KEY_A", literal], ["env:"], ["doppler: "], ["bws:OLD_NAME"]]) {
+  for (const keys of [[literal], ["env:KEY_A", literal], ["env:"], ["doppler: "], ["bws:OLD_NAME"], ["env: KEY_A"], ["doppler:KEY_A "]]) {
     assert.throws(
       () => resolveGatewayConfig(upstream(keys)),
       (error) => {

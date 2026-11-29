@@ -79,8 +79,8 @@ export const UPSTREAM_PRESETS: Record<string, Preset> = {
 };
 
 const UPSTREAM_NAME = /^[a-z][a-z0-9]{0,23}$/;
-/** The two reference forms the gateway resolves: a secret-store name or an environment variable name. */
-const KEY_REFERENCE = /^(?:doppler|env):\s*\S+\s*$/;
+/** The two reference forms the gateway resolves: a secret-store name or an environment variable name. No whitespace: `env: KEY` would resolve the variable name " KEY". */
+const KEY_REFERENCE = /^(?:doppler|env):\S+$/;
 
 function expandHome(p: string): string {
   return p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
