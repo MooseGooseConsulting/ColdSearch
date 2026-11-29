@@ -170,6 +170,54 @@ test("redaction removes a secret in every form a URL can carry it", () => {
   assert.equal(redacted, "a=[redacted] b=[redacted]");
 });
 
+test("a configured key shorter than six characters is redacted too, at the cost of redacting its text in other words", async () => {
+  // Before the length floor was removed, this three-character key stayed in
+  // the ledger, the payload file, and the agent's copy of an upstream answer.
+  assert.equal(redact("token=k=1", ["k=1"]), "token=[redacted]");
+  // A one-character key is a word-breaking hazard: it is replaced wherever it
+  // occurs, which is what keeps it off disk.
+  assert.equal(redact("take the key", ["k"]), "ta[redacted]e the [redacted]ey");
+  // An empty value is not a credential and would match between every character.
+  assert.equal(redact("unchanged", [""]), "unchanged");
+
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const SHORT = "k=1";
+  const { connector } = fakeUpstreams({
+    exa: {
+      tools: [tool("web_search_exa")],
+      call: async () => ok({ echo: SHORT, url: `https://api.example/v1?key=${encodeURIComponent(SHORT)}` }),
+    },
+  });
+  const core = new GatewayCore(makeConfig(dir, { exa: { keys: ["env:SHORT"] } }), { connector, resolveKey: async () => SHORT });
+  const result = await core.callTool("exa__web_search_exa", { query: "x", key: SHORT }, ctx);
+  assert.equal(result.isError, undefined);
+
+  const [entry] = readLedger(dir);
+  const ledgerText = readFileSync(path.join(dir, "ledger.jsonl"), "utf8");
+  const payloadText = readFileSync(path.join(dir, "gateway-payloads", entry.payload), "utf8");
+  for (const written of [ledgerText, payloadText]) {
+    assert.equal(written.includes(SHORT), false, "the short key is not on disk");
+    assert.equal(written.includes(encodeURIComponent(SHORT)), false, "nor in its URL-encoded form");
+  }
+  assert.match(entry.args, /\[redacted\]/);
+
+  // The error the gateway builds for an agent is redacted at any length too.
+  const throwing = new GatewayCore(makeConfig(mkdtempSync(path.join(tmpdir(), "cs-gw-")), { exa: { keys: ["env:SHORT"] } }), {
+    connector: (await fakeUpstreams({
+      exa: {
+        tools: [tool("web_search_exa")],
+        call: async () => {
+          throw new Error(`upstream rejected ${SHORT}`);
+        },
+      },
+    })).connector,
+    resolveKey: async () => SHORT,
+  });
+  const failed = await throwing.callTool("exa__web_search_exa", {}, ctx);
+  assert.equal(failed.isError, true);
+  assert.equal(failed.content[0].text.includes(SHORT), false);
+});
+
 test("an out-of-credit key is skipped: the call succeeds on the next key and later calls start there", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
   const used = [];

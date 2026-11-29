@@ -268,9 +268,9 @@ that page; on a site whose start page needs fallback, the crawl then ends
 after one page with `stopped: "done"`.
 
 The ledger line and payload file of a native call are redacted with every key
-value the gateway has resolved, like an upstream call's, because a paid page
-or a paid error is text an upstream returned and may repeat the key it was
-sent.
+value the gateway has resolved, whatever its length, like an upstream call's,
+because a paid page or a paid error is text an upstream returned and may
+repeat the key it was sent.
 
 ### Map
 
@@ -386,8 +386,12 @@ One JSON line per attempt, in a file created with mode 0600:
 {"ts":"2026-11-27T08:35:21.757Z","session":"…","client":"claude-code/2.1","upstream":"tavily","tool":"tavily_search","key":"env:TAVILY_API_KEY","attempt":2,"ok":true,"duration_ms":1267,"args":"{\"query\":\"…\"}","result_bytes":4211}
 ```
 
-`key` is the reference, never the value, and resolved key values are replaced
-with `[redacted]` in `args` and `error`. `error_class` is `quota`, `auth` or
+`key` is the reference, never the value, and every resolved key value is
+replaced with `[redacted]` in `args` and `error`, whatever its length and in
+the raw and URL-encoded forms a request can carry. A key short enough to
+occur inside ordinary words is redacted there too, so unrelated text can come
+back as `[redacted]`; the set holds this gateway's configured keys, so the
+cost is bounded by them. `error_class` is `quota`, `auth` or
 `upstream`. `cost` holds `usd` or `credits` when the provider reports one in
 the response. In live runs Exa's API did (`costDollars`) and Firecrawl's did on
 scrape and search (`creditsUsed`). Parallel's and Tavily's search responses
@@ -398,8 +402,9 @@ carried none, so calls to those are counted but not priced.
 Each attempt's complete request and response is saved as its own file under
 `payload_dir`, as `<day>/<time>-<upstream>-<id>.json` with mode 0600, and the
 ledger line's `payload` field names it. Keeping bodies out of the ledger keeps
-the ledger quick to scan; a crawl result can be megabytes. Key values are
-redacted in these files too. Nothing prunes them yet.
+the ledger quick to scan; a crawl result can be megabytes. Every resolved key
+value is redacted in these files too, at any length and in its raw and
+URL-encoded forms. Nothing prunes them yet.
 
 ## Skills
 

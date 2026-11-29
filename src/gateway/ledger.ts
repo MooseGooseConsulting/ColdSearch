@@ -35,7 +35,17 @@ export interface LedgerEntry {
 const ARGS_LIMIT = 2000;
 const ERROR_LIMIT = 300;
 
-/** Replace every known secret value in `text` so it cannot reach disk. */
+/**
+ * Replace every known secret value in `text` so it cannot reach disk.
+ *
+ * Every non-empty value is replaced, whatever its length. A configured
+ * credential is a credential at four characters as much as at forty, and a
+ * length floor is exactly what lets the short ones through. A very short
+ * value also occurs inside unrelated words, so its text comes back as
+ * `[redacted]` too; the set holds the keys this gateway was configured with,
+ * so that over-redaction is bounded by the keys in use and is the price of
+ * keeping every one of them off disk.
+ */
 export function redact(text: string, secrets: Iterable<string>): string {
   // Longest first, in one pass: when one secret contains another, replacing
   // the shorter one first would leave the rest of the longer value behind.
@@ -43,7 +53,7 @@ export function redact(text: string, secrets: Iterable<string>): string {
   const known = [
     ...new Set(
       [...secrets].flatMap((secret) => {
-        if (secret.length < 6) return [];
+        if (!secret) return [];
         // A query credential reaches a provider in whichever form the URL
         // writer gave it: the raw value, encodeURIComponent/encodeURI output,
         // or URLSearchParams' form-encoded value, where a space is "+" and the

@@ -267,6 +267,45 @@ test("a table does not extract text from hidden rows or cells", () => {
   assert.match(table.markdown(), /\| Plan \| Pages \|/);
 });
 
+test("a table that would multiply rows by columns is cut and says so, instead of allocating the padded grid", () => {
+  const BUDGET = 5000;
+  // 64 KB of HTML here produced 12 MB of markdown before the cell budget.
+  const wideFirstRow = `<table><tr>${"<td>cell</td>".repeat(2000)}</tr>${"<tr><td>x</td></tr>".repeat(2000)}</table>`;
+  const wide = within(BUDGET, "wide first row", () => readHtml(wideFirstRow, "https://example.com/").markdown());
+  assert.ok(wide.length < 150_000, `the padded table stays bounded, got ${wide.length} chars`);
+  assert.match(wide, /_\(table truncated: \d+ rows? x \d+ columns shown\)_$/);
+
+  // The same multiplication, one colspan at a time.
+  const spanned = `<table><tr><td>h</td></tr>${'<tr><td colspan="50">x</td></tr>'.repeat(2000)}</table>`;
+  const colspan = within(BUDGET, "colspan table", () => readHtml(spanned, "https://example.com/").markdown());
+  assert.match(colspan, /table truncated/);
+  assert.ok(colspan.length < 150_000);
+
+  // Many rows reached Math.max's argument limit before the budget existed:
+  // 150,000 row widths were spread into one call.
+  const manyRows = `<table><tr><td>h</td><td>h</td></tr>${"<tr><td>x</td><td>y</td></tr>".repeat(150_000)}</table>`;
+  const tall = within(BUDGET, "many rows", () => readHtml(manyRows, "https://example.com/").markdown());
+  assert.match(tall, /table truncated: 10000 rows x 2 columns/);
+  assert.ok(tall.length < 150_000);
+
+  // The plain-text form carries the same notice without markdown markers.
+  const plain = readHtml(wideFirstRow, "https://example.com/").text();
+  assert.match(plain, /\[table truncated: \d+ rows? x \d+ columns shown\]$/);
+});
+
+test("a code block made of many short backtick runs keeps its fence without spreading them into Math.max", () => {
+  const BUDGET = 5000;
+  // 150,000 runs of one threw "Maximum call stack size exceeded" before.
+  const code = "`x".repeat(150_000);
+  const out = within(BUDGET, "backtick runs", () => readHtml(`<pre>${code}</pre>`, "https://example.com/").markdown());
+  assert.ok(out.startsWith("```\n"), "the fence is three backticks when the longest run is one");
+  assert.ok(out.endsWith("\n```"));
+  assert.ok(out.includes(code), "the code is kept whole");
+
+  const longRun = readHtml(`<pre>a${"`".repeat(7)}b</pre>`, "https://example.com/").markdown();
+  assert.equal(longRun, "````````\na```````b\n````````", "a run of seven needs a fence of eight");
+});
+
 test("a page the gateway cannot read is flagged needs_fallback with the reason; a missing page is not", async () => {
   const shell = `<!doctype html><html><head><title>App</title></head><body><div id="root"></div><noscript>You need to enable JavaScript to run this app.</noscript><script src="/bundle.js"></script></body></html>`;
   const challenge = `<!doctype html><html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script><p>Checking your browser.</p></body></html>`;

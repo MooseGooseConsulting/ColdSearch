@@ -57,6 +57,14 @@ const MAX_DEPTH = 256;
  * quotes can ask for.
  */
 const MAX_NEST = 16;
+/**
+ * Most expanded cells one table may render. Every row is padded to the widest
+ * one, so the allocation is rows × columns, which a page can make far larger
+ * than the body it arrived in: 2,000 columns over 2,000 one-cell rows is
+ * 12 MB of markdown from 64 KB of HTML. The budget is spent in document
+ * order; a table past it is cut, and the cut is said in the output.
+ */
+const MAX_TABLE_CELLS = 20_000;
 
 function attr(element: Element, name: string): string | undefined {
   return element.attrs.find((entry) => entry.name === name)?.value;
@@ -124,7 +132,10 @@ function wrap(inner: string, around: (core: string) => string): string {
 }
 
 function fence(code: string, language: string): string {
-  const longest = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+  // Tracked run by run: a page can hold more runs than Math.max accepts
+  // arguments for.
+  let longest = 0;
+  for (const match of code.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
   const marks = "`".repeat(Math.max(3, longest + 1));
   return `${marks}${language}\n${code}\n${marks}`;
 }
@@ -324,29 +335,48 @@ class Renderer {
     // Checked before any cell is rendered, so nested layout tables are each rendered once.
     for (const node of descendants(element)) if (isNested(node)) return this.blocks(element);
 
-    const rows = [...descendants(element, isNested)].filter((node) => node.tagName === "tr" && !dropped(node));
-    const grid = rows.map((row) => {
+    const grid: string[][] = [];
+    let width = 0;
+    let cut = false;
+    for (const row of descendants(element, isNested)) {
+      if (row.tagName !== "tr" || dropped(row)) continue;
       const cells: string[] = [];
       for (const cell of row.childNodes) {
         if (!isElement(cell) || (cell.tagName !== "td" && cell.tagName !== "th") || dropped(cell)) continue;
         const text = tidyInline(this.inlineChildren(cell)).replace(/\n/g, " ");
-        cells.push(this.plain ? text : text.replace(/\|/g, "\\|"));
         const span = Math.min(Number.parseInt(attr(cell, "colspan") ?? "1", 10) || 1, 50);
+        if (cells.length + span > MAX_TABLE_CELLS) {
+          cut = true;
+          break;
+        }
+        cells.push(this.plain ? text : text.replace(/\|/g, "\\|"));
         for (let extra = 1; extra < span; extra++) cells.push("");
       }
-      return cells;
-    }).filter((cells) => cells.length > 0);
-    const width = Math.max(0, ...grid.map((cells) => cells.length));
+      if (cells.length === 0) continue;
+      // Padding makes every row as wide as the widest, so the budget has to
+      // cover the padded grid, not the cells the page wrote.
+      if (grid.length > 0 && (grid.length + 1) * Math.max(width, cells.length) > MAX_TABLE_CELLS) {
+        cut = true;
+        break;
+      }
+      grid.push(cells);
+      width = Math.max(width, cells.length);
+    }
     // One column is page layout too.
     if (width < 2) return this.blocks(element);
 
     const caption = element.childNodes.find((node): node is Element => isElement(node) && node.tagName === "caption");
     const lead = caption ? this.blocks(caption) : [];
     const padded = grid.map((cells) => [...cells, ...Array<string>(width - cells.length).fill("")]);
-    if (this.plain) return [...lead, padded.map((cells) => cells.join("\t")).join("\n")];
+    const note = cut
+      ? [this.plain
+          ? `[table truncated: ${grid.length} row${grid.length === 1 ? "" : "s"} x ${width} columns shown]`
+          : `_(table truncated: ${grid.length} row${grid.length === 1 ? "" : "s"} x ${width} columns shown)_`]
+      : [];
+    if (this.plain) return [...lead, padded.map((cells) => cells.join("\t")).join("\n"), ...note];
     const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
     const [header, ...body] = padded;
-    return [...lead, [line(header), line(header.map(() => "---")), ...body.map(line)].join("\n")];
+    return [...lead, [line(header), line(header.map(() => "---")), ...body.map(line)].join("\n"), ...note];
   }
 }
 
