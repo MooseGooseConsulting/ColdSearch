@@ -41,7 +41,8 @@ function findString(value: unknown, keys: string[]): string | undefined {
  * order, moves to the next key on an exhausted one, and writes its own ledger
  * line under the upstream's name. Providers answer in different shapes: when
  * the result is JSON, the page is the first `markdown`, `raw_content`,
- * `content` or `text` string in it; otherwise the result text is the page.
+ * `rawContent`, `content` or `text` string in it; otherwise the result text is
+ * the page.
  */
 export async function readThroughFallback(
   core: GatewayCore,
@@ -65,7 +66,7 @@ export async function readThroughFallback(
   } catch {
     return text ? { ok: true, markdown: text, tool } : { ok: false, error: `${tool} returned nothing` };
   }
-  const markdown = findString(parsed, ["markdown", "raw_content", "content", "text"]);
+  const markdown = findString(parsed, ["markdown", "raw_content", "rawContent", "content", "text"]);
   if (!markdown) {
     return { ok: false, error: `${tool} returned no page content: ${text.slice(0, 500)}` };
   }

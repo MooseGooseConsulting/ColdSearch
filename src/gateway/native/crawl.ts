@@ -13,13 +13,19 @@ const MAX_LIMIT = 500;
 const DEFAULT_DEPTH = 2;
 const MAX_DEPTH = 10;
 const DEFAULT_PAGE_CHARS = 20_000;
+/**
+ * Most characters of markdown one crawl keeps across all of its pages. The
+ * per-page cap alone lets 500 pages of 5 MB exhaust the gateway's heap; this
+ * bounds the retained output of one call.
+ */
+const MAX_TOTAL_CHARS = 2_000_000;
 /** This many refusals in a row and the site is treating the gateway as a bot: stop asking. */
 const BLOCKED_IN_A_ROW = 3;
 
 export const crawlTool: Tool = {
   name: CRAWL_TOOL,
   description:
-    `Read many pages of one site, following same-site links breadth-first from a start URL, and return each as markdown. The gateway fetches the pages itself, so they cost no provider credit: use this before any provider crawl tool. It obeys the site's robots.txt, makes one request at a time with a pause between them (about a second a page, all inside this one call), does not run JavaScript, and cannot get past bot protection. Pages it cannot read are listed under skipped with the reason; with allow_paid_fallback: true, pages that need JavaScript or are blocked go through the operator's configured paid tool, up to a per-crawl cap, and the crawl goes on through the links in what that tool returns. It stops early with stopped: "site_protected" after ${BLOCKED_IN_A_ROW} refusals in a row. To pick pages yourself, call coldsearch_map and then coldsearch_fetch. Returns JSON: pages [{url, title, markdown, source "direct" or "paid"}], skipped [{url, reason}], stats.`,
+    `Read many pages of one site, following same-site links breadth-first from a start URL, and return each as markdown. The gateway fetches the pages itself, so they cost no provider credit: use this before any provider crawl tool. It obeys the site's robots.txt, makes one request at a time with a pause between them (about a second a page, all inside this one call), does not run JavaScript, and cannot get past bot protection. Pages it cannot read are listed under skipped with the reason; with allow_paid_fallback: true, pages that need JavaScript or are blocked go through the operator's configured paid tool, up to a per-crawl cap, and the crawl goes on through the links in what that tool returns. The whole crawl keeps at most ${MAX_TOTAL_CHARS} characters of markdown; past that it stops early with stopped: "budget" and stats.truncated. It stops early with stopped: "site_protected" after ${BLOCKED_IN_A_ROW} refusals in a row. To pick pages yourself, call coldsearch_map and then coldsearch_fetch. Returns JSON: pages [{url, title, markdown, source "direct" or "paid"}], skipped [{url, reason}], stats.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -77,10 +83,15 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
   let filtered = 0;
   let deepest = 0;
   let refusalsInARow = 0;
-  let stopped: "done" | "limit" | "site_protected" | "cancelled" = "done";
+  let retained = 0;
+  let truncated = false;
+  let stopped: "done" | "limit" | "site_protected" | "budget" | "cancelled" = "done";
 
   const keep = (url: string, title: string, markdown: string, source: CrawledPage["source"]): void => {
-    const cut = clip(markdown, pageChars);
+    // The per-page cap, and what is left of the crawl's whole output budget.
+    const cut = clip(markdown, Math.min(pageChars, MAX_TOTAL_CHARS - retained));
+    retained += cut.text.length;
+    if (cut.truncated) truncated = true;
     pages.push({ url, title, markdown: cut.text, source, ...(cut.truncated ? { truncated: true as const } : {}) });
   };
 
@@ -105,6 +116,11 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
       throwIfCancelled(signal);
       if (requested >= limit) {
         stopped = "limit";
+        break;
+      }
+      // The output budget is full: reading another page could not be reported.
+      if (retained >= MAX_TOTAL_CHARS) {
+        stopped = "budget";
         break;
       }
       if (refusalsInARow >= BLOCKED_IN_A_ROW) {
@@ -199,6 +215,9 @@ export const runCrawl: NativeHandler = async (runtime, args, context) => {
     stopped,
     limit,
     max_depth: maxDepth,
+    truncated: truncated || stopped === "budget",
+    total_chars: retained,
+    max_total_chars: MAX_TOTAL_CHARS,
     delay_ms: runtime.config.delayMs,
     duration_ms: runtime.now() - started,
   };

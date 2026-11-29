@@ -63,11 +63,14 @@ function attr(element: Element, name: string): string | undefined {
 }
 
 function dropped(element: Element): boolean {
+  const style = attr(element, "style") ?? "";
   return (
     DROPPED.has(element.tagName) ||
     attr(element, "hidden") !== undefined ||
     attr(element, "aria-hidden") === "true" ||
-    attr(element, "role") === "navigation"
+    attr(element, "role") === "navigation" ||
+    // `display: none` hides the element and its subtree as surely as `hidden` does.
+    /(?:^|;)\s*display\s*:\s*none\b/i.test(style)
   );
 }
 
@@ -321,11 +324,11 @@ class Renderer {
     // Checked before any cell is rendered, so nested layout tables are each rendered once.
     for (const node of descendants(element)) if (isNested(node)) return this.blocks(element);
 
-    const rows = [...descendants(element, isNested)].filter((node) => node.tagName === "tr");
+    const rows = [...descendants(element, isNested)].filter((node) => node.tagName === "tr" && !dropped(node));
     const grid = rows.map((row) => {
       const cells: string[] = [];
       for (const cell of row.childNodes) {
-        if (!isElement(cell) || (cell.tagName !== "td" && cell.tagName !== "th")) continue;
+        if (!isElement(cell) || (cell.tagName !== "td" && cell.tagName !== "th") || dropped(cell)) continue;
         const text = tidyInline(this.inlineChildren(cell)).replace(/\n/g, " ");
         cells.push(this.plain ? text : text.replace(/\|/g, "\\|"));
         const span = Math.min(Number.parseInt(attr(cell, "colspan") ?? "1", 10) || 1, 50);

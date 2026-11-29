@@ -19,6 +19,7 @@ import {
   resolveGatewayConfig,
   validateFetchUrl,
 } from "../dist/index.js";
+import { requestValidated } from "../dist/safe-fetch.js";
 
 // --- a local site ------------------------------------------------------------
 
@@ -244,6 +245,28 @@ test("the HTML reader survives markup browsers tolerate and resolves links again
   assert.equal(deep.markdown(), "bottom", "deep nesting is flattened, not a stack overflow");
 });
 
+test("a table does not extract text from hidden rows or cells", () => {
+  const table = readHtml(
+    `<table>
+      <tr><th>Plan</th><th>Pages</th></tr>
+      <tr><td>Free</td><td>500</td></tr>
+      <tr hidden><td>Hidden row</td><td>1000</td></tr>
+      <tr style="display: none"><td>CSS hidden row</td><td>2000</td></tr>
+      <tr><td hidden>Hidden cell</td><td>Visible cell</td></tr>
+      <tr><td style="display:none">CSS hidden cell</td><td>Still visible</td></tr>
+    </table>`,
+    "https://example.com/pricing"
+  );
+  for (const extract of [table.markdown(), table.text()]) {
+    assert.doesNotMatch(extract, /Hidden row|CSS hidden row|Hidden cell|CSS hidden cell|1000|2000/, "a hidden row or cell is not content");
+    assert.match(extract, /Free/);
+    assert.match(extract, /500/);
+    assert.match(extract, /Visible cell/);
+    assert.match(extract, /Still visible/);
+  }
+  assert.match(table.markdown(), /\| Plan \| Pages \|/);
+});
+
 test("a page the gateway cannot read is flagged needs_fallback with the reason; a missing page is not", async () => {
   const shell = `<!doctype html><html><head><title>App</title></head><body><div id="root"></div><noscript>You need to enable JavaScript to run this app.</noscript><script src="/bundle.js"></script></body></html>`;
   const challenge = `<!doctype html><html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script><p>Checking your browser.</p></body></html>`;
@@ -381,6 +404,36 @@ test("with allow_paid_fallback the page comes through the configured tool, marke
   }
 });
 
+test("a paid Tavily answer's rawContent is read as the page", async () => {
+  const site = await startSite({ "/forbidden": { status: 403, body: "<h1>Forbidden</h1>" } });
+  try {
+    const url = site.url("/forbidden");
+    const { core } = makeGateway({
+      site,
+      native: { fallback: "paid__scrape" },
+      // Tavily's documented tool result shape: rawContent beside title and url.
+      paid: async () => ({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              query: url,
+              results: [{ title: "Tavily page", url, rawContent: "# Tavily copy\n\nRead the [next page](/next)." }],
+            }),
+          },
+        ],
+      }),
+    });
+    const result = await core.native.call("coldsearch_fetch", { url, allow_paid_fallback: true }, ctx);
+    assert.equal(result.isError, undefined);
+    const info = meta(result);
+    assert.deepEqual({ source: info.source, title: info.title }, { source: "paid", title: "Tavily page" });
+    assert.equal(result.content[1].text, "# Tavily copy\n\nRead the [next page](/next).");
+  } finally {
+    await site.close();
+  }
+});
+
 test("a paid fallback that fails is reported as a failure, not passed off as the page", async () => {
   const site = await startSite({ "/forbidden": { status: 403, body: "<h1>Forbidden</h1>" } });
   try {
@@ -448,6 +501,65 @@ test("a body past the 5 MiB cap is cut and marked truncated, counted after decom
   }
 });
 
+test("a body the caller did not ask for is destroyed, not drained in the background", async () => {
+  const CHUNKS = 96;
+  const CHUNK = Buffer.alloc(256 * 1024, 0x2e); // 24 MiB
+  let sent = 0;
+  let settle;
+  const finished = new Promise((resolve) => (settle = resolve));
+  const server = createServer((req, res) => {
+    res.on("error", () => undefined);
+    let done = false;
+    const finish = (complete) => {
+      if (done) return;
+      done = true;
+      settle({ sent, complete });
+    };
+    // A response that keeps writing after its headers: "finish" means the server
+    // wrote all of it, "close" without "finish" means the client hung up.
+    res.on("finish", () => finish(true));
+    res.on("close", () => finish(false));
+    res.writeHead(200, { "Content-Type": "text/plain", Connection: "close" });
+    let chunk = 0;
+    const pump = () => {
+      while (!done && chunk < CHUNKS) {
+        chunk++;
+        sent++;
+        if (!res.write(CHUNK)) {
+          res.once("drain", pump);
+          return;
+        }
+      }
+      if (!done) res.end();
+    };
+    pump();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = server.address().port;
+    const target = { url: new URL(`http://127.0.0.1:${port}/large`), resolvedAddress: "127.0.0.1", family: 4 };
+    const response = await requestValidated(target, {
+      label: "Test fetch",
+      headers: { Connection: "close" },
+      timeoutMs: 5_000,
+      maxBytes: 5 * 1024 * 1024,
+      overflow: "truncate",
+      // What the native tools do for a redirect or a content type they cannot read.
+      inspect: () => false,
+    });
+    assert.deepEqual({ status: response.status, body: response.body.length }, { status: 200, body: 0 });
+    const ended = await Promise.race([
+      finished,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("the connection stayed open after the body was skipped")), 5_000)),
+    ]);
+    assert.equal(ended.complete, false, "the client hung up instead of reading the 24 MiB it declined");
+    assert.ok(ended.sent < CHUNKS, `the server had sent ${ended.sent} of ${CHUNKS} chunks`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 // --- SSRF --------------------------------------------------------------------
 
 test("in production the SSRF guard refuses private addresses before any request, and every redirect hop is checked again", async () => {
@@ -508,7 +620,7 @@ test("in production the SSRF guard refuses private addresses before any request,
 
 test("the blocked ranges cover carrier-grade NAT and IPv4 addresses carried inside IPv6, however the address is written", () => {
   const blocked = [
-    "100.64.0.1", "100.100.100.100", "100.127.255.255",
+    "100.64.0.0", "100.64.0.1", "100.100.100.100", "100.127.255.255",
     "64:ff9b::a00:5", "64:ff9b::10.0.0.5", "64:FF9B:0:0:0:0:6464:6464", "64:ff9b::7f00:1", "64:ff9b:1::1",
     "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1", "::ffff:100.64.0.1",
     "::", "::1", "0:0:0:0:0:0:0:1", "::10.0.0.5",
@@ -518,7 +630,8 @@ test("the blocked ranges cover carrier-grade NAT and IPv4 addresses carried insi
   for (const address of blocked) assert.equal(isBlockedIpAddress(address), true, address);
 
   const open = [
-    "100.63.255.255", "100.128.0.1", "8.8.8.8", "93.184.216.34",
+    // Outside 100.64.0.0/10: the last address below it and the first above it.
+    "100.63.255.255", "100.128.0.0", "100.128.0.1", "8.8.8.8", "93.184.216.34",
     "64:ff9b::808:808", "64:ff9b::8.8.8.8", "::ffff:8.8.8.8",
     "2606:4700:4700::1111", "2001:db8::1", "fec0::1",
   ];
@@ -786,6 +899,33 @@ test("coldsearch_crawl stops at limit, and include narrows which links are follo
     assert.match(bad.content[0].text, /coldsearch_crawl: max_depth must be a whole number/);
     const noUrl = await core.native.call("coldsearch_crawl", { url: "ftp://example.com/" }, ctx);
     assert.match(noUrl.content[0].text, /coldsearch_crawl: url must be an http or https URL/);
+  } finally {
+    await site.close();
+  }
+});
+
+test("a crawl's retained output stays under its total budget and reports the truncation", async () => {
+  // Twenty pages of 240,000 characters each: 20 * 200,000 would be kept without a total budget.
+  const body = `<html><head><title>Big</title></head><body><main><p>${"lorem ipsum ".repeat(20_000)}</p></main></body></html>`;
+  const routes = { "/": page("Home", Array.from({ length: 20 }, (_, index) => `/big${index}`)) };
+  for (let index = 0; index < 20; index++) routes[`/big${index}`] = body;
+  const site = await startSite(routes);
+  try {
+    const { core } = makeGateway({ site });
+    const crawl = meta(
+      await core.native.call("coldsearch_crawl", { url: site.url("/"), limit: 20, max_chars_per_page: 200_000 }, ctx)
+    );
+    assert.equal(crawl.stats.truncated, true, "the crawl says its output was cut");
+    assert.equal(crawl.stats.stopped, "budget");
+    assert.ok(crawl.stats.total_chars <= crawl.stats.max_total_chars, `${crawl.stats.total_chars} <= ${crawl.stats.max_total_chars}`);
+    assert.equal(
+      crawl.pages.reduce((sum, entry) => sum + entry.markdown.length, 0),
+      crawl.stats.total_chars,
+      "the budget counts exactly what was retained"
+    );
+    assert.ok(crawl.stats.total_chars < 20 * 200_000, "one crawl cannot retain every page at the per-page cap");
+    assert.ok(crawl.pages.length < 20, "the crawl stopped before reading every page");
+    assert.ok(crawl.pages.every((entry) => entry.markdown.length <= 200_000));
   } finally {
     await site.close();
   }

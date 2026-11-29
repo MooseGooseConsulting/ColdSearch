@@ -37,11 +37,15 @@ const ERROR_LIMIT = 300;
 
 /** Replace every known secret value in `text` so it cannot reach disk. */
 export function redact(text: string, secrets: Iterable<string>): string {
-  let out = text;
-  for (const secret of secrets) {
-    if (secret && secret.length >= 6) out = out.split(secret).join("[redacted]");
-  }
-  return out;
+  // Longest first, in one pass: when one secret contains another, replacing
+  // the shorter one first would leave the rest of the longer value behind.
+  // One regex pass also means a replacement is never scanned again.
+  const known = [...new Set(secrets)]
+    .filter((secret) => secret.length >= 6)
+    .sort((left, right) => right.length - left.length);
+  if (known.length === 0) return text;
+  const pattern = new RegExp(known.map((secret) => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  return text.replace(pattern, "[redacted]");
 }
 
 function numberAt(text: string, pattern: RegExp): number | undefined {

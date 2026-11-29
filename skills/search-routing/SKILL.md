@@ -11,24 +11,29 @@ runs yet. When a rule misfires, say so in a "Rule feedback" line at the end of
 your answer.
 
 Tool names below are gateway names: `<upstream>__<tool>`. In lazy mode, call
-them through `coldsearch_call_tool`. `coldsearch_fetch`, `coldsearch_map` and
-`coldsearch_crawl` are the gateway's own: it does the HTTP itself, so they
-spend no provider credit. They do not run JavaScript and cannot pass bot
-protection.
+them through `coldsearch_call_tool`. When the gateway lists `coldsearch_fetch`,
+`coldsearch_map` and `coldsearch_crawl` (its native tools, on unless the
+operator turned them off), it does the HTTP itself and they spend no provider
+credit; they do not run JavaScript and cannot pass bot protection. When they
+are not listed, use the provider tool named in each step below.
 
 ## Steps
 
 1. Call `coldsearch_status`. Do not use an upstream whose keys are all
    `skipped`.
    Why: a skipped key is out of credit; the call will fail and waste a turn.
-2. If you already hold the URL, fetch it with `coldsearch_fetch`; do not
-   search for it. Several URLs: one `coldsearch_fetch` each.
-   Why: the gateway reads the page itself, so it costs no credit and is in
-   the ledger.
-3. To learn which pages a site has: `coldsearch_map`, then `coldsearch_fetch`
-   the pages you choose. To read many pages of one site: `coldsearch_crawl`
-   with a `limit`. Use a provider's map or crawl tool only when these returned
-   too little.
+2. If you already hold the URL, fetch it with `coldsearch_fetch` when it is
+   listed; without native fetch, use `firecrawl__scrapeAndExtractFromUrl`
+   (about a credit a page). Do not search for the URL. Several URLs: one call
+   each.
+   Why: native fetch reads the page itself, so it costs no credit and is in
+   the ledger; a provider fetch spends one.
+3. To learn which pages a site has: when `coldsearch_map` and
+   `coldsearch_fetch` are listed, `coldsearch_map`, then fetch the pages you
+   choose. To read many pages of one site: when `coldsearch_crawl` is listed,
+   use it with a `limit`. Without native tools, use the provider's map or crawl
+   tool (for example `firecrawl__crawlUrls`) with a page limit. Use a provider's
+   map or crawl tool alongside native ones only when these returned too little.
    Why: providers charge about a credit a page for work that is plain HTTP.
 4. US law or regulation, academic papers, GitHub issues or code: use the free
    lane first — `firecrawl__govSearch`,
@@ -50,9 +55,10 @@ protection.
    while the others sat unused.
 9. When `coldsearch_fetch` answers `needs_fallback` (the page needs
    JavaScript or blocks plain fetches) and you need that page: call it again
-   with `allow_paid_fallback: true`. If the answer says no fallback is
-   configured, use `firecrawl__scrapeAndExtractFromUrl`, with `maxAge: 0` when
-   the page must be live (a price, a status).
+   with `allow_paid_fallback: true`. When native fetch is not listed, or the
+   answer says no fallback is configured, use
+   `firecrawl__scrapeAndExtractFromUrl`, with `maxAge: 0` when the page must
+   be live (a price, a status).
    Why: a credit is worth spending only once plain HTTP has been shown not to
    be enough. `coldsearch_fetch` itself always reads the live page.
 
@@ -78,8 +84,8 @@ Why: these cost 10 to 1,000 times a search, and several have no cap by default.
   credits each, not 1.
 - `firecrawl__searchAndScrape` with scrape formats or a limit above 10. Why:
   each adds credits per result.
-- A provider crawl without a page limit. Prefer `coldsearch_map`, then fetch
-  the pages you chose.
+- A provider crawl without a page limit. When native tools are listed, prefer
+  `coldsearch_map`, then fetch the pages you chose.
 - Retrying a call that failed for lack of credit. Why: the gateway has already
   tried the other keys; move to another upstream. On a rate-limit error, wait
   and retry.
@@ -87,4 +93,5 @@ Why: these cost 10 to 1,000 times a search, and several have no cap by default.
 ## Report
 
 End the task with one line: searches per upstream, fetches per tool, pages
-bought through `allow_paid_fallback`, and any expensive calls with their caps.
+bought through `allow_paid_fallback` (when native fetch is listed), and any
+expensive calls with their caps.

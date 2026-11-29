@@ -13,6 +13,7 @@ import {
   createGatewayServer,
   extractCost,
   loadSkills,
+  redact,
   resolveGatewayConfig,
   startHttpGateway,
 } from "../dist/index.js";
@@ -127,6 +128,24 @@ test("a call reaches the right upstream tool and leaves a ledger line with the k
   const raw = readFileSync(path.join(dir, "ledger.jsonl"), "utf8");
   assert.equal(raw.includes(SECRETS["env:KEY_A"]), false, "key value must never reach the ledger");
   assert.equal(statSync(path.join(dir, "ledger.jsonl")).mode & 0o777, 0o600);
+});
+
+test("redaction removes a longer secret whole when a shorter one is a substring of it", () => {
+  const longer = "sk-live-abcdef1234567890";
+  const shorter = "abcdef";
+  // The shorter value is known first, as insertion order would have it.
+  const text = `before ${longer} middle ${shorter} after`;
+
+  const redacted = redact(text, [shorter, longer]);
+  assert.equal(redacted.includes(longer), false, "the whole longer value is gone");
+  assert.equal(redacted.includes("1234567890"), false, "none of the longer value's tail survives");
+  assert.equal(redacted, "before [redacted] middle [redacted] after");
+
+  // Neither order, and neither a substring nor a superstring by itself, may leak.
+  for (const secrets of [[longer, shorter], ["1234567890", longer], [longer, "1234567890"]]) {
+    const out = redact(`k=${longer}`, secrets);
+    assert.equal(out, "k=[redacted]", JSON.stringify(secrets));
+  }
 });
 
 test("an out-of-credit key is skipped: the call succeeds on the next key and later calls start there", async () => {
@@ -281,6 +300,45 @@ test("an agent connected over MCP sees namespaced tools, can call them, and can 
 
   const status = JSON.parse((await client.callTool({ name: "coldsearch_status", arguments: {} })).content[0].text);
   assert.equal(status.last_24h[0].calls, 1);
+  await client.close();
+});
+
+test("with native tools off, the bundled routing skill names no tool the gateway does not list", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const { connector } = fakeUpstreams({
+    firecrawl: { tools: [tool("scrapeAndExtractFromUrl")], call: async () => ok({}) },
+  });
+  const config = makeConfig(
+    dir,
+    { firecrawl: { keys: ["env:KEY_A"] } },
+    { skills_dir: path.join(process.cwd(), "skills"), native: { enabled: false } }
+  );
+  const core = new GatewayCore(config, { connector, resolveKey });
+  const skills = loadSkills(config.skillsDir);
+  assert.deepEqual(skills.map((skill) => skill.name), ["search-routing"]);
+
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createGatewayServer(core, skills).connect(serverSide);
+  const client = new Client({ name: "agent-under-test", version: "1.0.0" });
+  await client.connect(clientSide);
+
+  const names = (await client.listTools()).tools.map((entry) => entry.name);
+  const nativeNames = ["coldsearch_fetch", "coldsearch_map", "coldsearch_crawl"];
+  assert.deepEqual(names.filter((name) => nativeNames.includes(name)), [], "discovery omits the native tools");
+  assert.doesNotMatch(client.getInstructions(), /coldsearch_(?:fetch|map|crawl)/, "connect instructions omit them too");
+
+  const body = (await client.callTool({ name: "coldsearch_read_skill", arguments: { name: "search-routing" } })).content[0].text;
+  const mentionsNative = /\bcoldsearch_(?:fetch|map|crawl)\b/;
+  const nativeParagraphs = body.split(/\n\s*\n/).filter((paragraph) => mentionsNative.test(paragraph));
+  assert.ok(nativeParagraphs.length > 0, "the skill still explains what the native tools are, so an agent recognises them");
+  for (const paragraph of nativeParagraphs) {
+    assert.match(
+      paragraph,
+      /\b(?:if|when|only|not listed|disabled|off)\b/i,
+      `the skill must not tell an agent to call a tool the gateway does not list: ${paragraph.slice(0, 200)}`
+    );
+  }
+  assert.match(body, /firecrawl__scrapeAndExtractFromUrl/, "it names the provider fetch that replaces them");
   await client.close();
 });
 

@@ -289,7 +289,10 @@ export function requestValidated(target: ValidatedFetchTarget, options: PinnedRe
           return;
         }
         if (wantBody === false) {
-          response.resume();
+          // The caller will not read this body, whatever is left of it. Destroy
+          // the response instead of draining it: an uncapped download must not
+          // outlive the call that declined it and the gate it held.
+          response.destroy();
           succeed({ status, headers: response.headers, body: Buffer.alloc(0), truncated: false });
           return;
         }

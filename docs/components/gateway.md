@@ -197,7 +197,8 @@ after decompression; a longer one is cut and marked `truncated`.
 HTML is parsed with `parse5` and converted here. Headings, paragraphs, links
 (made absolute), lists, code blocks with their language, block quotes and data
 tables are kept. Scripts, styles, `<nav>`, form controls and hidden elements
-are dropped. When the document has exactly one `<main>`, only it is converted.
+(`hidden`, `aria-hidden="true"` or `display: none`) are dropped. When the
+document has exactly one `<main>`, only it is converted.
 A link to another spot on the same page keeps its words and loses its target.
 Lists and block quotes nested more than 16 deep are read as plain paragraphs
 from there down.
@@ -249,8 +250,8 @@ whether it is a whole value or part of a longer string
 `{ prompt = "Read {url} and return markdown" }`). The call takes the same path as an agent's call, so
 the upstream's key order applies and the call has its own ledger line under
 the upstream's name. When the answer is JSON, the page is the first `markdown`,
-`raw_content`, `content` or `text` string in it; otherwise the answer's text is
-the page.
+`raw_content`, `rawContent`, `content` or `text` string in it; otherwise the
+answer's text is the page.
 
 The fallback tool may be hidden from agents with `exclude` or `include`. The
 gateway still uses it; agents still cannot call it.
@@ -306,8 +307,14 @@ the start page, then the pages it links to in page order, then theirs, down to
   any characters, slashes included. The start URL is always read. Links to
   images, archives, PDFs and similar files are not followed.
 - **Stopping.** `stats.stopped` is `done`, `limit`, `site_protected` when
-  three requests in a row were refused (401, 403, 429 or a challenge page), or
-  `cancelled`.
+  three requests in a row were refused (401, 403, 429 or a challenge page),
+  `budget` when the crawl's whole output budget is full, or `cancelled`.
+- **Output budget.** One crawl keeps at most 2,000,000 characters of page
+  markdown across all its pages (`stats.total_chars`, `stats.max_total_chars`).
+  A page cut by `max_chars_per_page` or by what is left of the budget keeps
+  its `truncated` mark, and `stats.truncated` says the result was cut. A crawl
+  that reaches the budget before its `limit` stops there and makes no further
+  request.
 - **Cancelling.** When the agent cancels a native call (the MCP
   `notifications/cancelled` message, which a client also sends when its own
   timeout for the call passes) or its MCP session closes, the call stops at
