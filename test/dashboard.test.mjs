@@ -206,9 +206,10 @@ class FakeNode {
  * Run the served dashboard script against the gateway at `base`, as a tab
  * holding `token` would. The script is the one in the served page, the
  * elements are the ids the served page has, and its fetches go to the real
- * endpoints; only the DOM is a stand-in. Returns the elements by id.
+ * endpoints unless `options.fetch` stands in for them; only the DOM is a
+ * stand-in. Returns the elements by id.
  */
-async function openPage(base, token) {
+async function openPage(base, token, options = {}) {
   const html = await (await fetch(`${base}/dashboard`)).text();
   const script = html.slice(html.indexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
   const byId = new Map([...html.matchAll(/<(\w+)[^>]*\sid="([^"]+)"([^>]*)>/g)].map(([tag, name, id]) => {
@@ -230,7 +231,7 @@ async function openPage(base, token) {
       setItem: (key, value) => stored.set(key, value),
       removeItem: (key) => stored.delete(key),
     },
-    fetch: (route, init) => fetch(base + route, init),
+    fetch: options.fetch ?? ((route, init) => fetch(base + route, init)),
     setInterval: () => 0,
   });
   return Object.fromEntries(byId);
@@ -604,6 +605,49 @@ test("a gateway started without a token serves no /api/ data, whatever Host, Ori
   } finally {
     await stop();
     await usage.close();
+  }
+});
+
+test("a response that lands after Forget token cannot reopen the dashboard", async () => {
+  const dir = tempDir();
+  const core = makeCore(dir);
+  await core.callTool("exa__search", { query: "q" }, { session: "s1", client: "test/1.0" });
+  const { base, stop } = await serve(core);
+  try {
+    // Hold both activity reads at the network, as a slow gateway would, then
+    // answer them with a valid body after the operator has forgotten the
+    // token. Their data belongs to the closed session and must stay unseen.
+    const pending = [];
+    const heldFetch = (route) =>
+      new Promise((resolve) => {
+        pending.push(() =>
+          resolve({
+            status: 200,
+            ok: true,
+            headers: { get: () => null },
+            json: async () =>
+              route.startsWith("/api/status")
+                ? { mode: "all", ledger: "/tmp/ledger.jsonl", upstreams: [] }
+                : { entries: [], matched: 0 },
+          })
+        );
+      });
+
+    const page = await openPage(base, TOKEN, { fetch: heldFetch });
+    await until(() => pending.length === 2, "the activity requests to leave the page");
+    assert.equal(page.app.hidden, true, "the dashboard is shown before its first load finishes");
+
+    page.forget.listeners.click[0]();
+    assert.equal(page.app.hidden, true, "Forget token closes the dashboard");
+    assert.equal(page.gate.hidden, false, "Forget token shows the token form");
+
+    for (const release of pending) release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(page.app.hidden, true, "a response that landed after Forget token reopened the dashboard");
+    assert.equal(page.gate.hidden, false, "the token form is showing again");
+    assert.equal(page["upstreams-body"].children.length, 0, "the dashboard rendered data from the forgotten token");
+  } finally {
+    await stop();
   }
 });
 

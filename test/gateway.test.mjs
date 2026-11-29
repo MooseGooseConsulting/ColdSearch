@@ -292,6 +292,21 @@ test("every SKILL.md with name and description is served, whatever its body says
   assert.match(skills[0].body, /^# Provisional \(DRAFT, untested\)/);
 });
 
+test("two skill directories that declare one name stop the load and name both", () => {
+  // Serving both would advertise one name twice while coldsearch_read_skill
+  // could return only the first directory's body: the collision is an error,
+  // not a precedence rule.
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  for (const where of ["alpha", "beta"]) {
+    mkdirSync(path.join(dir, "skills", where), { recursive: true });
+    writeFileSync(
+      path.join(dir, "skills", where, "SKILL.md"),
+      `---\nname: shared\ndescription: One of two directories.\n---\n\n# ${where}\n`
+    );
+  }
+  assert.throws(() => loadSkills(path.join(dir, "skills")), /"alpha" and "beta" both declare the name "shared"/);
+});
+
 test("an agent connected over MCP sees namespaced tools, can call them, and can read the curated skill", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
   mkdirSync(path.join(dir, "skills", "search-routing"), { recursive: true });
@@ -484,6 +499,22 @@ test("include and exclude lists hide upstream tools and refuse calls to them", a
 
   const only = new GatewayCore(makeConfig(dir, { tinyfish: { keys: ["env:KEY_A"], include: ["search", "fetch_*"] } }), { connector, resolveKey });
   assert.deepEqual((await only.listTools()).map((entry) => entry.name), ["tinyfish__search", "tinyfish__fetch_content"]);
+});
+
+test("a gateway duration past Node's timer limit is refused, not silently shortened", () => {
+  // Node treats a setTimeout delay above 2^31-1 ms as 1 ms: accepting such a
+  // duration would turn a configured wait into no wait at all.
+  const upstreams = { exa: { keys: ["env:X"] } };
+  assert.equal(resolveGatewayConfig({ tool_list_ttl: 2_147_483.647, upstreams }).toolListTtlMs, 2_147_483_647);
+  assert.equal(resolveGatewayConfig({ tool_list_ttl: "24d", upstreams }).toolListTtlMs, 24 * 86_400_000);
+  assert.throws(
+    () => resolveGatewayConfig({ tool_list_ttl: 2_147_483.648, upstreams }),
+    /tool_list_ttl .*must be at most 2147483647/
+  );
+  assert.throws(
+    () => resolveGatewayConfig({ exhausted_cooldown: "25d", upstreams }),
+    /exhausted_cooldown .*must be at most 2147483647/
+  );
 });
 
 test("gateway config explains what is missing", () => {

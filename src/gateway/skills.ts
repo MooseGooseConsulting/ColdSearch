@@ -27,7 +27,9 @@ function parseSkill(dirName: string, text: string): GatewaySkill | undefined {
 /**
  * Load every `<dir>/<name>/SKILL.md` that has `name` and `description`
  * frontmatter. A missing directory yields no skills; a malformed skill is
- * skipped and named on stderr so the operator can fix it.
+ * skipped and named on stderr so the operator can fix it. Two directories
+ * that declare the same name stop the load instead of racing for the one
+ * `coldsearch_read_skill` would find.
  */
 export function loadSkills(dir: string): GatewaySkill[] {
   let entries: string[];
@@ -40,6 +42,8 @@ export function loadSkills(dir: string): GatewaySkill[] {
     return [];
   }
   const skills: GatewaySkill[] = [];
+  /** Directory that declared each name, so a collision can name both. */
+  const byName = new Map<string, string>();
   for (const entry of entries) {
     let text: string;
     try {
@@ -49,6 +53,13 @@ export function loadSkills(dir: string): GatewaySkill[] {
     }
     const skill = parseSkill(entry, text);
     if (skill) {
+      const earlier = byName.get(skill.name);
+      if (earlier !== undefined) {
+        throw new Error(
+          `skills "${earlier}" and "${entry}" both declare the name "${skill.name}": rename one, or coldsearch_read_skill can serve only one of them`
+        );
+      }
+      byName.set(skill.name, entry);
       skills.push(skill);
     } else {
       process.stderr.write(`coldsearch gateway: skipped skill "${entry}" (needs name and description frontmatter)\n`);

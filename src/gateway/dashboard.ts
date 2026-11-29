@@ -262,11 +262,16 @@ const SCRIPT = `
   function loadActivity() {
     // The totals and the recent calls load independently: a ledger that
     // cannot be read must not hide the upstream and key states the status
-    // call just returned.
+    // call just returned. The requests below carry the token read here, so a
+    // response that lands after "Forget token" (or after another token was
+    // entered) belongs to a session the operator has left, so it must not
+    // open the dashboard again.
+    var token = getToken();
     return Promise.allSettled([
       api("/api/status").then(needOk),
       api("/api/ledger?since=24h&limit=200").then(needOk)
     ]).then(function (parts) {
+      if (getToken() !== token) throw new AuthRequired();
       var status = parts[0];
       var ledger = parts[1];
       if (status.status === "rejected" && status.reason instanceof AuthRequired) throw status.reason;
@@ -294,17 +299,19 @@ const SCRIPT = `
       if (state.status) { renderTop(); renderUpstreams(); }
       if (state.ledger) renderCalls();
     }).catch(function (error) {
-      if (error instanceof AuthRequired) throw error;
+      if (error instanceof AuthRequired || getToken() !== token) throw new AuthRequired();
       showApp();
       alertText("Gateway activity could not be loaded (" + error.message + "). Anything below is from the last successful load.");
     });
   }
 
   function loadKeys() {
+    var token = getToken();
     state.keysLoading = true;
     renderPools();
     return api("/api/keys").then(function (res) {
       return readJson(res).then(function (body) {
+        if (getToken() !== token) throw new AuthRequired();
         if (res.ok) {
           state.keys = body;
           state.keysNote = "";
@@ -315,8 +322,10 @@ const SCRIPT = `
         }
       });
     }).catch(function (error) {
+      if (getToken() !== token) return;
       if (!(error instanceof AuthRequired)) state.keysNote = "Key pools could not be loaded (" + error.message + ").";
     }).then(function () {
+      if (getToken() !== token) return;
       state.keysLoading = false;
       renderPools();
     });

@@ -101,14 +101,25 @@ export function durationMs(text: string): number | undefined {
   return Number(match[1]) * unit;
 }
 
+/** Node's largest `setTimeout` delay; a longer one is coerced to 1 ms and fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 function parseDurationMs(value: unknown, fallbackMs: number, field: string): number {
   if (value === undefined) return fallbackMs;
-  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value * 1000;
-  if (typeof value === "string") {
-    const parsed = durationMs(value);
-    if (parsed !== undefined) return parsed;
+  const asSeconds = typeof value === "number" && Number.isFinite(value) && value >= 0;
+  const parsed = asSeconds ? (value as number) * 1000 : typeof value === "string" ? durationMs(value) : undefined;
+  if (parsed === undefined) {
+    throw new Error(`[gateway] ${field} must be seconds or a duration such as "30m", "6h"`);
   }
-  throw new Error(`[gateway] ${field} must be seconds or a duration such as "30m", "6h"`);
+  if (parsed > MAX_TIMER_MS) {
+    // A duration longer than this is not a long wait: setTimeout fires it
+    // immediately, turning a configured cooldown into no cooldown at all.
+    const shown = asSeconds ? `${value as number}s` : `"${String(value)}"`;
+    throw new Error(
+      `[gateway] ${field} must be at most ${MAX_TIMER_MS} ms (about 24.8 days): ${shown} is longer, and a timer that long fires immediately`
+    );
+  }
+  return parsed;
 }
 
 function asString(value: unknown, field: string): string | undefined {

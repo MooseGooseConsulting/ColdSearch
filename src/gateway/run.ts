@@ -105,13 +105,25 @@ function isLoopback(host: string): boolean {
 }
 
 /**
- * Whether a request's `Host` header names this machine's loopback interface,
- * with or without a port.
+ * Whether a request's `Host` header *names* this machine's loopback
+ * interface, with or without a port.
  *
- * A tokenless gateway must not answer a page that resolved its own name to
- * loopback (DNS rebinding): such a page sends its own name here, not a
- * loopback one. Requests that carry a token may use any name, because the
- * token already proves who is asking.
+ * The gate this feeds refuses DNS rebinding: a page served from
+ * `attacker.example` that rebinds that name to 127.0.0.1 still sends
+ * `Host: attacker.example`, because a browser fills `Host` with the URL's
+ * host, so it is refused here. A request that arrives as `Host: localhost`
+ * (or a loopback IP) is one a client asked for by that name; no remote page
+ * can make this process receive its own hostname spelled `localhost`, and a
+ * browser resolves `localhost` itself (RFC 6761), so an attacker's DNS
+ * cannot aim another name at it.
+ *
+ * Resolving `localhost` here would not tighten the gate: the browser has
+ * already resolved whatever name it used, and `Host` records that name, not
+ * where some other name points. It would only add a DNS lookup to every
+ * tokenless request and a new failure mode (a resolver that answers `::1`
+ * for a server bound to `127.0.0.1`), without refusing one more request.
+ * A name check is what this header can support; the token is what protects
+ * the API when a request does come from elsewhere.
  */
 export function hostHeaderIsLoopback(value: string | undefined): boolean {
   if (!value) return false;
