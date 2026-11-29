@@ -56,10 +56,7 @@ export class SerperAdapter implements SearchAdapter {
         "X-API-KEY": apiKey,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        ...body,
-        num: clampIntegerOption(options?.limit ?? options?.providerOptions?.num, 1, 100, 10),
-      }),
+      body: JSON.stringify(body),
     }, {
       label: "Serper search",
       secrets: apiKey ? [apiKey] : [],

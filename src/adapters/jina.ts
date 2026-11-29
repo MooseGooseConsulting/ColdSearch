@@ -53,7 +53,6 @@ export class JinaAdapter implements SearchAdapter {
 
     const headers: Record<string, string> = {
       Accept: "text/plain",
-      "X-Return-Format": options?.format ?? "markdown",
     };
     // Keyless usage stays supported; send the key only when one is configured.
     if (apiKey?.trim()) {
