@@ -197,7 +197,7 @@ keys = ["env:FIRECRAWL_API_KEY"]
 [providers.tavily.keyPool]
 keys = ["env:TAVILY_API_KEY"]
 [providers.exa.keyPool]
-keys = ["env:EXA_API_KEY"]
+keys = ["env:EXA_API_KEY_1"]
 `);
     return runCli(["extract", "--config", configPath, "--dry-run", "--json", "https://x.example"]);
   });

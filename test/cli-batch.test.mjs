@@ -137,7 +137,7 @@ function writeConfig(dir, { cacheEnabled = false, exaNumResults } = {}) {
         ? ["[providers.exa.options]", `numResults = ${exaNumResults}`, ""]
         : []),
       "[providers.exa.keyPool]",
-      'keys = ["env:EXA_API_KEY"]',
+      'keys = ["env:EXA_API_KEY_1"]',
       "",
       "[providers.tavily]",
       "[providers.tavily.keyPool]",
@@ -194,7 +194,7 @@ function runCli(args, nodeOptions) {
       cwd: repoRoot,
       env: {
         ...process.env,
-        EXA_API_KEY: "test-exa-key",
+        EXA_API_KEY_1: "test-exa-key",
         TAVILY_API_KEY: "test-tavily-key",
         FIRECRAWL_API_KEY: "test-firecrawl-key",
         ...(nodeOptions
@@ -378,7 +378,7 @@ keys = ["env:FIRECRAWL_API_KEY"]
 
 [providers.exa]
 [providers.exa.keyPool]
-keys = ["env:EXA_API_KEY"]
+keys = ["env:EXA_API_KEY_1"]
 
 [cache]
 enabled = false

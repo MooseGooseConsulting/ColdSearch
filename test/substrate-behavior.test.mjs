@@ -65,7 +65,7 @@ test("substrate builds a dispatchable request for every wired profile", async ()
   assert.ok(wired.length >= 10, `expected many wired profiles, got ${wired.length}`);
 
   for (const k of [
-    "EXA_API_KEY",
+    "EXA_API_KEY_1",
     "TAVILY_API_KEY",
     "FIRECRAWL_API_KEY",
     "BRAVE_API_KEY",
@@ -85,7 +85,7 @@ test("substrate builds a dispatchable request for every wired profile", async ()
       const config = {
         capabilities: {},
         providers: {
-          exa: { keyPool: { keys: ["env:EXA_API_KEY"] } },
+          exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } },
           tavily: { keyPool: { keys: ["env:TAVILY_API_KEY"] } },
           firecrawl: { keyPool: { keys: ["env:FIRECRAWL_API_KEY"] } },
           brave: { keyPool: { keys: ["env:BRAVE_API_KEY"] } },
@@ -180,7 +180,7 @@ test("firecrawl.agent stays hard-excluded via the registry exclusion list", asyn
 test("a tool whose name merely contains 'agent' is not blanket-excluded", async () => {
   // Guards against the removed nameLooksLikeAgent substring heuristic, which
   // would have wrongly blocked e.g. a future exa.agentsearch tool.
-  process.env.EXA_API_KEY = "test-key";
+  process.env.EXA_API_KEY_1 = "test-key";
 
   await withMockedProviders(
     (req, res) => {
@@ -190,7 +190,7 @@ test("a tool whose name merely contains 'agent' is not blanket-excluded", async 
     async () => {
       const config = {
         capabilities: {},
-        providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+        providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
         logging: { usage: { path: tmpUsagePath("agentname") } },
         history: { path: tmpUsagePath("agentname-history") },
         cache: { enabled: false },
@@ -435,7 +435,7 @@ test("untrusted provider error bodies stay out of the error message and log", as
   // in `raw`. A deliberately non-secret marker stands in for that body content
   // so the test itself can't trip secret scanners.
   const BODY_MARKER = "PROVIDER_BODY_CONTENT_should_never_reach_message_or_log";
-  process.env.EXA_API_KEY = "test-key";
+  process.env.EXA_API_KEY_1 = "test-key";
   const usageLogPath = tmpUsagePath("leak");
 
   await withMockedProviders(
@@ -446,7 +446,7 @@ test("untrusted provider error bodies stay out of the error message and log", as
     async () => {
       const config = {
         capabilities: {},
-        providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+        providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
         logging: { usage: { path: usageLogPath } },
         history: { path: tmpUsagePath("leak-history") },
         cache: { enabled: false },

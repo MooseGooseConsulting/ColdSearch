@@ -196,11 +196,11 @@ test("a replay-safe provider tool obeys --freshness and can produce an exact cac
   const historyPath = path.join(dir, "history.jsonl");
   const config = {
     capabilities: {},
-    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
     cache: { enabled: true, path: cacheDir },
     history: { path: historyPath },
   };
-  process.env.EXA_API_KEY = "test-exa-key";
+  process.env.EXA_API_KEY_1 = "test-exa-key";
 
   const { server, counts } = makeToolServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -230,7 +230,7 @@ test("a replay-safe provider tool obeys --freshness and can produce an exact cac
     assert.ok(records[1].cache && typeof records[1].cache.age_seconds === "number");
   } finally {
     global.fetch = originalFetch;
-    delete process.env.EXA_API_KEY;
+    delete process.env.EXA_API_KEY_1;
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -277,11 +277,11 @@ test("a provider tool without explicit replay eligibility is never served from e
   const historyPath = path.join(dir, "history.jsonl");
   const config = {
     capabilities: {},
-    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
     cache: { enabled: true, path: cacheDir },
     history: { path: historyPath },
   };
-  process.env.EXA_API_KEY = "test-exa-key";
+  process.env.EXA_API_KEY_1 = "test-exa-key";
 
   const { server, counts } = makeToolServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -319,7 +319,7 @@ test("a provider tool without explicit replay eligibility is never served from e
     assert.equal(stored, false, "non-eligible tool results are never written to the replay cache");
   } finally {
     global.fetch = originalFetch;
-    delete process.env.EXA_API_KEY;
+    delete process.env.EXA_API_KEY_1;
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -347,7 +347,7 @@ test("raw provider payload and usage logging is preserved in tool calls", async 
           capabilities: {},
           providers: {
             exa: {
-              keyPool: { keys: ["env:EXA_API_KEY"] }
+              keyPool: { keys: ["env:EXA_API_KEY_1"] }
             }
           },
           logging: {
@@ -357,7 +357,7 @@ test("raw provider payload and usage logging is preserved in tool calls", async 
           cache: { enabled: false }
         };
 
-        process.env.EXA_API_KEY = "test-exa-key";
+        process.env.EXA_API_KEY_1 = "test-exa-key";
 
         // Monkey patch default url to hit local mock server
         const originalFetch = global.fetch;
@@ -374,7 +374,7 @@ test("raw provider payload and usage logging is preserved in tool calls", async 
             try {
               assert.equal(result.ok, true);
               assert.deepEqual(result.raw, { test: "raw-response-data" });
-              assert.equal(result.meta.safe_key_ref, "env:EXA_API_KEY");
+              assert.equal(result.meta.safe_key_ref, "env:EXA_API_KEY_1");
 
               // Verify usage logging contains no raw API keys
               assert.ok(fs.existsSync(usageLogPath), "Usage log file must exist");
@@ -384,7 +384,7 @@ test("raw provider payload and usage logging is preserved in tool calls", async 
               assert.equal(logEntry.provider, "exa");
               assert.equal(logEntry.tool, "somenewtool");
               assert.equal(logEntry.success, true);
-              assert.equal(logEntry.key, "env:EXA_API_KEY");
+              assert.equal(logEntry.key, "env:EXA_API_KEY_1");
               
               resolve(null);
             } catch (e) {
@@ -406,11 +406,11 @@ test("a malformed tool cache entry is a miss, and --freshness never persists int
   const historyPath = path.join(dir, "history.jsonl");
   const config = {
     capabilities: {},
-    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
     cache: { enabled: true, path: cacheDir },
     history: { path: historyPath },
   };
-  process.env.EXA_API_KEY = "test-exa-key";
+  process.env.EXA_API_KEY_1 = "test-exa-key";
 
   const { server, counts } = makeToolServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -441,7 +441,7 @@ test("a malformed tool cache entry is a miss, and --freshness never persists int
     assert.equal(stored.ttl_seconds, 21600, "stored entry keeps the config TTL, not the override");
   } finally {
     global.fetch = originalFetch;
-    delete process.env.EXA_API_KEY;
+    delete process.env.EXA_API_KEY_1;
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -523,11 +523,11 @@ test("--no-cache bypasses both tool replay lookup and store (review #7)", async 
   const historyPath = path.join(dir, "history.jsonl");
   const config = {
     capabilities: {},
-    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
     cache: { enabled: true, path: cacheDir },
     history: { path: historyPath },
   };
-  process.env.EXA_API_KEY = "test-exa-key";
+  process.env.EXA_API_KEY_1 = "test-exa-key";
 
   const { server, counts } = makeToolServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -565,7 +565,7 @@ test("--no-cache bypasses both tool replay lookup and store (review #7)", async 
     );
   } finally {
     global.fetch = originalFetch;
-    delete process.env.EXA_API_KEY;
+    delete process.env.EXA_API_KEY_1;
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -577,11 +577,11 @@ test("a tool result that changes under redaction is never exact-cached (review #
   const historyPath = path.join(dir, "history.jsonl");
   const config = {
     capabilities: {},
-    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY"] } } },
+    providers: { exa: { keyPool: { keys: ["env:EXA_API_KEY_1"] } } },
     cache: { enabled: true, path: cacheDir },
     history: { path: historyPath },
   };
-  process.env.EXA_API_KEY = "test-exa-key";
+  process.env.EXA_API_KEY_1 = "test-exa-key";
 
   let calls = 0;
   const server = http.createServer((req, res) => {
@@ -631,7 +631,7 @@ test("a tool result that changes under redaction is never exact-cached (review #
     );
   } finally {
     global.fetch = originalFetch;
-    delete process.env.EXA_API_KEY;
+    delete process.env.EXA_API_KEY_1;
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
