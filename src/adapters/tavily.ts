@@ -93,7 +93,7 @@ export class TavilyAdapter implements SearchAdapter {
       query,
       max_results: this.clampIntegerOption(
         options?.limit ?? providerOptions.max_results,
-        0,
+        1,
         20,
         10
       ),
@@ -162,10 +162,13 @@ export class TavilyAdapter implements SearchAdapter {
       urls: [url],
       include_images: false,
     };
-    const format = options?.format ?? providerOptions.format;
-    if (format === "markdown" || format === "text") {
-      body.format = format;
-    }
+    // One rule for the extract format: a valid invocation format wins, then
+    // config, and Tavily's default (markdown) applies when neither selects text.
+    const requestedFormat =
+      options?.format === "text" || options?.format === "markdown"
+        ? options.format
+        : providerOptions.format;
+    body.format = requestedFormat === "text" ? "text" : "markdown";
     if (providerOptions.extract_depth === "basic" || providerOptions.extract_depth === "advanced") {
       body.extract_depth = providerOptions.extract_depth;
     }
@@ -178,15 +181,7 @@ export class TavilyAdapter implements SearchAdapter {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          ...body,
-          format:
-            options?.format === "text" || options?.format === "markdown"
-              ? options.format
-              : providerOptions.format === "text"
-                ? "text"
-                : "markdown",
-        }),
+        body: JSON.stringify(body),
       },
       { label: "Tavily extract", secrets: apiKey ? [apiKey] : [] }
     );

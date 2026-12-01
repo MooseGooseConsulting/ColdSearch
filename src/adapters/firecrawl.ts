@@ -330,7 +330,11 @@ export class FirecrawlAdapter implements SearchAdapter {
 
     // Resume an existing batch job when a prior output record retained its
     // handle. Starting another job here would duplicate provider work.
-    let jobId = options?.resumeJobId;
+    const rawResumeJobId = options?.resumeJobId;
+    let jobId = rawResumeJobId?.trim();
+    if (rawResumeJobId !== undefined && !jobId) {
+      throw new Error("Firecrawl resume job ID must be a non-empty string");
+    }
     if (!jobId) {
       const startData = await fetchJson<{
         success?: boolean;

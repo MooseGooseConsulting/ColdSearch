@@ -174,7 +174,7 @@ test("adapter fails closed without configured zones", async () => {
   );
   await assert.rejects(
     () => adapter.extract("https://example.com/page", "secret", { providerOptions: {} }),
-    /providers\.brightdata\.options\.unlockerZone \(legacy alias: zone\)/
+    /providers\.brightdata\.options\.unlockerZone/
   );
 });
 
@@ -437,13 +437,30 @@ test("direct SERP and Unlocker tools honor canonical Bright Data config keys", (
   assert.equal(JSON.parse(unlocker.body).zone, "unlocker_test");
 
   const sharedZoneFallback = config({ zone: "shared_zone", unlockerZone: "" });
-  const unlockerFallback = buildBrightDataToolRequest(
-    "unlocker",
-    { url: "https://example.com/page" },
-    "secret",
-    sharedZoneFallback
+  assert.throws(
+    () => buildBrightDataToolRequest(
+      "unlocker",
+      { url: "https://example.com/page" },
+      "secret",
+      sharedZoneFallback
+    ),
+    /unlockerZone/
   );
-  assert.equal(JSON.parse(unlockerFallback.body).zone, "shared_zone");
+
+  const prevUnlocker = process.env.BRIGHTDATA_UNLOCKER_ZONE;
+  process.env.BRIGHTDATA_UNLOCKER_ZONE = "unlocker_env";
+  try {
+    const envOverSharedZone = buildBrightDataToolRequest(
+      "unlocker",
+      { url: "https://example.com/page" },
+      "secret",
+      sharedZoneFallback
+    );
+    assert.equal(JSON.parse(envOverSharedZone.body).zone, "unlocker_env");
+  } finally {
+    if (prevUnlocker === undefined) delete process.env.BRIGHTDATA_UNLOCKER_ZONE;
+    else process.env.BRIGHTDATA_UNLOCKER_ZONE = prevUnlocker;
+  }
 });
 
 test("discover requires a query and normalizes the q alias", () => {

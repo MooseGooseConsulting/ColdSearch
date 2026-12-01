@@ -77,15 +77,46 @@ const URL_AUTHORITY_PATTERN = /\b([a-z][a-z\d+.-]*:\/\/)([^/?#]*)/gi;
  */
 const MIN_SUBSTRING_SECRET_LENGTH = 8;
 
-function redactString(text: string, secrets: string[]): string {
-  let out = text;
-  for (const secret of secrets) {
-    if (!secret) continue;
-    if (out === secret) return REDACTED;
-    if (secret.length >= MIN_SUBSTRING_SECRET_LENGTH && out.includes(secret)) {
-      out = out.split(secret).join(REDACTED);
-    }
-  }
+/** Escape a literal secret for use inside a RegExp alternation. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Prepared secret matcher for one redaction call: every known secret for exact
+ * matches, plus one longest-first alternation for substring replacement.
+ */
+interface SecretMatcher {
+  exact: Set<string>;
+  substringPattern: RegExp | null;
+}
+
+/**
+ * Build the matcher once per redaction pass. Sorting longest first is a
+ * correctness requirement, not tidiness: when one secret is a substring of
+ * another, replacing the shorter one first leaves the longer one's tail behind.
+ */
+function buildSecretMatcher(secrets: string[]): SecretMatcher {
+  const known = [...new Set(secrets.filter((secret) => secret.length > 0))];
+  const substringSecrets = known
+    .filter((secret) => secret.length >= MIN_SUBSTRING_SECRET_LENGTH)
+    .sort((left, right) => right.length - left.length);
+  return {
+    exact: new Set(known),
+    substringPattern: substringSecrets.length > 0
+      ? new RegExp(substringSecrets.map(escapeRegExp).join("|"), "g")
+      : null,
+  };
+}
+
+function redactString(text: string, matcher: SecretMatcher): string {
+  if (matcher.exact.has(text)) return REDACTED;
+  // One pass over the original text: a replacement is never scanned again,
+  // and the longest matching secret wins at each position, so no tail of a
+  // longer secret survives.
+  const out = matcher.substringPattern
+    ? text.replace(matcher.substringPattern, REDACTED)
+    : text;
   return redactUrlUserInfo(out.replace(URL_PARAM_PATTERN, `$1${REDACTED}`));
 }
 
@@ -148,14 +179,18 @@ export function redactUrlUserInfo(text: string, replacement = REDACTED): string 
  * `secrets` are resolved credential values to scrub wherever they appear.
  */
 export function redactSensitive<T>(value: T, secrets: string[] = []): T {
+  return redactValue(value, buildSecretMatcher(secrets)) as T;
+}
+
+function redactValue(value: unknown, matcher: SecretMatcher): unknown {
   if (value === null || value === undefined) return value;
 
   if (typeof value === "string") {
-    return redactString(value, secrets) as T;
+    return redactString(value, matcher);
   }
 
   if (Array.isArray(value)) {
-    return value.map((item) => redactSensitive(item, secrets)) as T;
+    return value.map((item) => redactValue(item, matcher));
   }
 
   if (typeof value === "object") {
@@ -169,14 +204,48 @@ export function redactSensitive<T>(value: T, secrets: string[] = []): T {
       if (SENSITIVE_FIELD_PATTERN.test(key) || SENSITIVE_EXACT_FIELD_PATTERN.test(key)) {
         out[key] = REDACTED;
       } else {
-        out[key] = redactSensitive(fieldValue, secrets);
+        out[key] = redactValue(fieldValue, matcher);
       }
     }
-    return out as T;
+    return out;
   }
 
   // numbers, booleans, etc. carry no credential material
   return value;
+}
+
+/**
+ * Persistence redaction also drops a whole text field when it contains a
+ * short resolved credential. Replacing short substrings can corrupt ordinary
+ * prose, so withholding the affected field keeps both secrecy and clarity.
+ */
+export function redactSensitiveForPersistence<T>(
+  value: T,
+  secrets: string[] = []
+): T {
+  const scrubbed = redactSensitive(value, secrets);
+  const shortSecrets = secrets.filter(
+    (secret) => secret.length > 0 && secret.length < MIN_SUBSTRING_SECRET_LENGTH
+  );
+  if (shortSecrets.length === 0) return scrubbed;
+
+  const withShortSecretsWithheld = (item: unknown): unknown => {
+    if (typeof item === "string") {
+      return shortSecrets.some((secret) => item.includes(secret)) ? REDACTED : item;
+    }
+    if (Array.isArray(item)) return item.map(withShortSecretsWithheld);
+    if (item && typeof item === "object") {
+      return Object.fromEntries(
+        Object.entries(item as Record<string, unknown>).map(([key, fieldValue]) => [
+          key,
+          withShortSecretsWithheld(fieldValue),
+        ])
+      );
+    }
+    return item;
+  };
+
+  return withShortSecretsWithheld(scrubbed) as T;
 }
 
 /**
@@ -186,7 +255,7 @@ export function redactSensitive<T>(value: T, secrets: string[] = []): T {
  */
 export function redactForPersistence(value: unknown, secrets: string[] = []): unknown | null {
   try {
-    const scrubbed = redactSensitive(value, secrets);
+    const scrubbed = redactSensitiveForPersistence(value, secrets);
     JSON.stringify(scrubbed);
     return scrubbed;
   } catch {
