@@ -198,16 +198,16 @@ Supported explicit key reference formats:
 
 ## Provider default secret names
 
-Verified from official docs:
-
 - Tavily → `TAVILY_API_KEY`
-- Exa → `EXA_API_KEY`
 - Firecrawl → `FIRECRAWL_API_KEY`
-
-Practical defaults used by ColdSearch:
-
+- Exa → `EXA_API_KEY_1`
 - Brave → `BRAVE_API_KEY`
 - Serper → `SERPER_API_KEY`
+
+For an existing installation, update the active TOML, launch environment, and
+any scheduled scripts that still reference the unnumbered `EXA_API_KEY`.
+Make `EXA_API_KEY_1` available before upgrading; your existing TOML is not
+rewritten on upgrade.
 
 ## SearXNG options
 

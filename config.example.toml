@@ -67,7 +67,7 @@ strategy = "random"
 
 [providers.exa]
 [providers.exa.keyPool]
-keys = ["doppler:EXA_API_KEY"]
+keys = ["doppler:EXA_API_KEY_1"]
 
 # Exa-specific options (config-driven, never CLI flags)
 [providers.exa.options]

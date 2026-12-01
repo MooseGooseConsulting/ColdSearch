@@ -120,7 +120,7 @@ const SEED = [
     input: "exa.search",
     routing: { providers_attempted: ["exa"] },
     source: "live",
-    attempts: [{ provider: "exa", tool: "search", success: true, duration_ms: 300, key_ref: "env:EXA_API_KEY", result_count: 1 }],
+    attempts: [{ provider: "exa", tool: "search", success: true, duration_ms: 300, key_ref: "env:EXA_API_KEY_1", result_count: 1 }],
     result: { results_count: 1, top_links: ["https://x.example"] },
     raw: { results: [{ url: "https://x.example" }] },
     raw_available: true,

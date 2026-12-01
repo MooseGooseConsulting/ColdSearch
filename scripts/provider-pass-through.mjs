@@ -111,7 +111,7 @@ const CRAWL_LIMIT = 3;
 const KEY_ENV_BY_PROVIDER = {
   tavily: "TAVILY_API_KEY",
   firecrawl: "FIRECRAWL_API_KEY",
-  exa: "EXA_API_KEY",
+  exa: "EXA_API_KEY_1",
   brave: "BRAVE_API_KEY",
   serper: "SERPER_API_KEY",
   brightdata: "BRIGHTDATA_API_KEY",
@@ -120,7 +120,7 @@ const KEY_ENV_BY_PROVIDER = {
 const SECRET_ENV_NAMES = [
   "TAVILY_API_KEY",
   "FIRECRAWL_API_KEY",
-  "EXA_API_KEY",
+  "EXA_API_KEY_1",
   "BRAVE_API_KEY",
   "SERPER_API_KEY",
   "BRIGHTDATA_API_KEY",

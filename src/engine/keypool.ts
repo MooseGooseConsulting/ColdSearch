@@ -52,7 +52,7 @@ function resolveSecretCacheTtlMs(): number {
  */
 export const PROVIDER_DEFAULT_DOPPLER_SECRETS: Record<string, string> = {
   tavily: "TAVILY_API_KEY",
-  exa: "EXA_API_KEY",
+  exa: "EXA_API_KEY_1",
   firecrawl: "FIRECRAWL_API_KEY",
   brave: "BRAVE_API_KEY",
   serper: "SERPER_API_KEY",

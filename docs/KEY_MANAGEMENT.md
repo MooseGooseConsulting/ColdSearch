@@ -20,14 +20,9 @@ Bitwarden runtime support has been removed.
 
 ## Provider default secret names
 
-Verified from official docs:
-
 - Tavily → `TAVILY_API_KEY`
-- Exa → `EXA_API_KEY`
 - Firecrawl → `FIRECRAWL_API_KEY`
-
-Practical defaults used by ColdSearch, but easily overridden:
-
+- Exa → `EXA_API_KEY_1`
 - Brave → `BRAVE_API_KEY`
 - Serper → `SERPER_API_KEY`
 

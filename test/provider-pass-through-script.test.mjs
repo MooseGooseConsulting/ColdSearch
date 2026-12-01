@@ -31,7 +31,7 @@ const scriptPath = path.join(repoRoot, "scripts", "provider-pass-through.mjs");
 const TOOL_KEY_ENV_BY_PROVIDER = {
   tavily: "TAVILY_API_KEY",
   firecrawl: "FIRECRAWL_API_KEY",
-  exa: "EXA_API_KEY",
+  exa: "EXA_API_KEY_1",
   brave: "BRAVE_API_KEY",
 };
 
@@ -1212,8 +1212,8 @@ test("a complete matched result mismatch fails despite an unrelated truncated Co
 
 test("raw provider id and status values are omitted from schema-only evidence", () => {
   const secret = "short-provider-key";
-  const previous = process.env.EXA_API_KEY;
-  process.env.EXA_API_KEY = secret;
+  const previous = process.env.EXA_API_KEY_1;
+  process.env.EXA_API_KEY_1 = secret;
   try {
     const result = makeColdSearchToolResult(
       { provider: "exa", tool: "contents", kind: "tool" },
@@ -1230,8 +1230,8 @@ test("raw provider id and status values are omitted from schema-only evidence", 
     assert.equal(result.raw_sample.stable.statuses.items[0].fields.id.type, "string");
     assert.equal(result.raw_sample.stable.statuses.items[0].fields.status.type, "string");
   } finally {
-    if (previous === undefined) delete process.env.EXA_API_KEY;
-    else process.env.EXA_API_KEY = previous;
+    if (previous === undefined) delete process.env.EXA_API_KEY_1;
+    else process.env.EXA_API_KEY_1 = previous;
   }
 });
 
