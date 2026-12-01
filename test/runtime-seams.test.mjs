@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { FanoutEngine } from "../dist/engine/fanout.js";
 import { SearXNGAdapter } from "../dist/adapters/searxng.js";
 import { HTTPRequestError, classifyError } from "../dist/http.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { KeyPoolManager } from "../dist/index.js";
 
 test("fanout rejects providers that do not implement requested capability", async () => {
   const engine = new FanoutEngine({
@@ -292,6 +296,35 @@ test("fetchWithPolicy request timeouts classify as network", () => {
     const { category, message: returned } = classifyError(new Error(message));
     assert.equal(category, "network", message);
     assert.equal(returned, message);
+  }
+});
+
+test("a failed cached Doppler lookup leaves no unhandled rejection behind", async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  const emptyDir = mkdtempSync(path.join(tmpdir(), "cs-no-doppler-"));
+  const originalPath = process.env.PATH;
+  const originalTtl = process.env.COLDSEARCH_SECRET_CACHE_TTL;
+  process.env.PATH = emptyDir;
+  process.env.COLDSEARCH_SECRET_CACHE_TTL = "60";
+  try {
+    const manager = new KeyPoolManager();
+    // Two lookups: the first rejection must clear the in-flight entry, and
+    // neither failure may leave a derived promise to reject unhandled.
+    await assert.rejects(manager.resolveRef("doppler:NO_SUCH_SECRET"), /Doppler CLI not found/);
+    await assert.rejects(manager.resolveRef("doppler:NO_SUCH_SECRET"), /Doppler CLI not found/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(unhandled, [], "the cache cleanup must handle its own rejection");
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    if (originalTtl === undefined) delete process.env.COLDSEARCH_SECRET_CACHE_TTL;
+    else process.env.COLDSEARCH_SECRET_CACHE_TTL = originalTtl;
+    process.off("unhandledRejection", onUnhandled);
+    rmSync(emptyDir, { recursive: true, force: true });
   }
 });
 
