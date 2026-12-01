@@ -85,6 +85,22 @@ keys = []
 baseUrl = "https://search.example.internal"
 ```
 
+## MCP gateway
+
+`coldsearch mcp` serves one MCP endpoint in front of the search providers.
+Agents connect once and get a curated default tool list from each configured
+upstream's API documents (Exa, Firecrawl, Parallel, Tavily, Bright Data and
+the rest) or its hosted MCP server, under `<upstream>__<tool>`. The gateway
+holds the keys, moves to the next key when one runs out of credit,
+records every request and response, and serves the curated skills in `skills/`.
+
+```bash
+coldsearch mcp                      # stdio, one agent
+coldsearch mcp --http --port 8787   # HTTP at /mcp, many agents
+```
+
+See [the gateway component doc](docs/components/gateway.md) for configuration.
+
 ## Batch runs
 
 `coldsearch batch` is a resumable JSONL runner for `search`, `extract`, `crawl`,
