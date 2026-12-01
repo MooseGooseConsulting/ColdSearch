@@ -224,3 +224,23 @@ tool_ttl = "6h"
 #base_url = "https://api.isoquant.ai/v1"
 #reasoning_effort = "medium"
 #key_ref = "doppler:ISOQUANT_API_KEY"
+
+# ============================================
+# MCP GATEWAY (coldsearch mcp)
+# ============================================
+# Run one gateway service for internal MCP clients. For a trial, configure
+# a reviewed local OpenAPI file so the gateway calls the provider API using
+# that file's tool definitions. See docs/components/gateway.md for draft
+# status, the target provider update workflow, and rollout criteria.
+#
+# [gateway]
+# mode = "lazy"
+#
+# [gateway.upstreams.exa]
+# spec = "/etc/coldsearch/providers/exa/openapi.yaml"
+# keys = ["doppler:EXA_API_KEY"]
+# include = ["search"]
+#
+# [gateway.upstreams.firecrawl]
+# spec = "/etc/coldsearch/providers/firecrawl/openapi.json"
+# keys = ["doppler:FIRECRAWL_API_KEY"]
