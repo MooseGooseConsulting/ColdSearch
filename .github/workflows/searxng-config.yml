@@ -11,17 +11,13 @@ on:
   push:
     branches:
       - main
+    # This notification accelerates settings changes. Flux also polls main, so
+    # generator changes still reconcile; the generator contract is tested separately.
     paths:
       - docker/searxng/settings.yml
 
 permissions:
   id-token: write
-
-# Notifications are ordered: a later settings push must not overtake an
-# earlier one, and runs are cheap, so never cancel an in-flight POST.
-concurrency:
-  group: searxng-config
-  cancel-in-progress: false
 
 jobs:
   notify:
@@ -32,6 +28,7 @@ jobs:
       - name: POST OIDC-authenticated notification
         shell: bash
         env:
+          # This path identifies a generic-oidc Receiver; it is not a credential.
           HOOK_URL: "https://moosegoose.xyz/hook/5a80d3889dde50cfcdf9ee682a52946bfc134f10832f378ca95f746becd25720"
           AUDIENCE: "https://moosegoose.xyz/searxng-config"
         run: |
@@ -47,22 +44,12 @@ jobs:
             exit 1
           fi
 
-          payload="$(jq -n \
-            --arg sha "$GITHUB_SHA" \
-            --arg ref "$GITHUB_REF" \
-            --arg repo "$GITHUB_REPOSITORY" \
-            '{event: "push", sha: $sha, ref: $ref, repository: $repo}')"
+          printf '::add-mask::%s\n' "$token"
 
-          # No --location: a redirect must fail the run, never forward the token.
-          # --fail is also omitted on purpose; the status is checked explicitly
-          # below so 3xx/4xx/5xx all fail visibly with the response body.
+          # No --location: reject redirects rather than forwarding the token.
           http_code="$(curl -sS --connect-timeout 10 --max-time 30 \
-            -o post_body.txt -w '%{http_code}' \
-            -X POST "$HOOK_URL" \
-            -H "Authorization: Bearer $token" \
-            -H "Content-Type: application/json" \
-            --data "$payload")"
-          cat post_body.txt
+            -o /dev/null -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $token" "$HOOK_URL")"
           case "$http_code" in
             2*) echo "Notified Flux Receiver (HTTP $http_code)" ;;
             *) echo "Flux Receiver notification failed (HTTP $http_code)" >&2; exit 1 ;;
