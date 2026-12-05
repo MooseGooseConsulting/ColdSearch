@@ -1,0 +1,69 @@
+name: searxng-config
+
+# Notify the homelab Flux Receiver (generic-oidc) when the canonical SearXNG
+# settings change on main, so the cluster re-applies the generated
+# ConfigMap/searxng-settings without a homelab PR or image rebuild.
+# Authentication is a short-lived GitHub OIDC token (id-token: write) — no
+# static secret. Intentionally no checkout step: the workflow needs only the
+# push event, not the tree.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - docker/searxng/settings.yml
+
+permissions:
+  id-token: write
+
+# Notifications are ordered: a later settings push must not overtake an
+# earlier one, and runs are cheap, so never cancel an in-flight POST.
+concurrency:
+  group: searxng-config
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: Notify Flux Receiver
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: POST OIDC-authenticated notification
+        shell: bash
+        env:
+          HOOK_URL: "https://moosegoose.xyz/hook/5a80d3889dde50cfcdf9ee682a52946bfc134f10832f378ca95f746becd25720"
+          AUDIENCE: "https://moosegoose.xyz/searxng-config"
+        run: |
+          set -euo pipefail
+
+          # Mint a short-lived OIDC token scoped to this workflow ref + audience.
+          token_response="$(curl -sS --fail --connect-timeout 10 --max-time 30 \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE")"
+          token="$(jq -r '.value // empty' <<<"$token_response")"
+          if [ -z "$token" ]; then
+            echo "OIDC token response missing 'value'" >&2
+            exit 1
+          fi
+
+          payload="$(jq -n \
+            --arg sha "$GITHUB_SHA" \
+            --arg ref "$GITHUB_REF" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '{event: "push", sha: $sha, ref: $ref, repository: $repo}')"
+
+          # No --location: a redirect must fail the run, never forward the token.
+          # --fail is also omitted on purpose; the status is checked explicitly
+          # below so 3xx/4xx/5xx all fail visibly with the response body.
+          http_code="$(curl -sS --connect-timeout 10 --max-time 30 \
+            -o post_body.txt -w '%{http_code}' \
+            -X POST "$HOOK_URL" \
+            -H "Authorization: Bearer $token" \
+            -H "Content-Type: application/json" \
+            --data "$payload")"
+          cat post_body.txt
+          case "$http_code" in
+            2*) echo "Notified Flux Receiver (HTTP $http_code)" ;;
+            *) echo "Flux Receiver notification failed (HTTP $http_code)" >&2; exit 1 ;;
+          esac

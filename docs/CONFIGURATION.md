@@ -218,6 +218,22 @@ baseUrl = "https://search.example.internal"
 
 Environment fallback: `SEARXNG_BASE_URL`.
 
+### Homelab deployment settings (`docker/searxng/`)
+
+`docker/searxng/settings.yml` is the single source of truth for the SearXNG
+search profile — no generated manifest is committed. The homelab cluster
+builds `ConfigMap/searxng-settings` (namespace `searxng`) from it at deploy
+time via Kustomize `configMapGenerator` in `docker/searxng/kustomization.yaml`
+(key `settings.yml`, name-suffix hash disabled). A test renders that build via
+`kubectl kustomize` to keep the wiring honest.
+
+Pushing a `settings.yml` change to `main` triggers
+`.github/workflows/searxng-config.yml`, which notifies the homelab Flux
+Receiver over GitHub OIDC (no static secret) so the cluster re-applies the
+new settings without a homelab PR or image rebuild. The deployment
+additionally overrides `base_url`/`secret_key` at runtime, so the committed
+values stay placeholders.
+
 ## Doppler authentication
 
 ColdSearch uses the Doppler CLI for secret retrieval.

@@ -10,6 +10,7 @@ How ColdSearch is verified — and, more importantly, **how to read a check that
 |---|---|---|---|
 | `ci.yml` | every push + PR | `typecheck` → `test:docs` (capability-matrix drift) → `test` (full offline suite) | **yes** |
 | `canary.yml` | daily 06:00 UTC + manual dispatch | live smoke test against real provider APIs (`scripts/smoke.mjs`); prints totals and a smoke-only provider/path coverage table into the job summary; green even with zero secrets | no |
+| `searxng-config.yml` | push to `main` touching `docker/searxng/settings.yml` only | mints a short-lived GitHub OIDC token and POSTs a notification to the homelab Flux Receiver so the `ConfigMap/searxng-settings` built from `docker/searxng/settings.yml` is re-applied; no checkout, no static secret | no |
 
 **External apps that post checks to PRs** (configured outside the repo, via GitHub Apps — not in `.github/`):
 
