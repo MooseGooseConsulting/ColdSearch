@@ -3,6 +3,9 @@
 
 use_default_settings: true
 
+general:
+  instance_name: "ColdSearch SearXNG"
+
 server:
   # Example value for an operator-managed deployment.
   # Replace with the actual remote URL for the host that runs SearXNG.
