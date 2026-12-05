@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# ConfigMap/searxng-settings is built at deploy time from settings.yml —
+# settings.yml is the single source; no generated manifest is committed.
+configMapGenerator:
+- name: searxng-settings
+  namespace: searxng
+  files:
+  - settings.yml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+# docker-compose.yml (local runs) is intentionally not a Kustomize resource.
