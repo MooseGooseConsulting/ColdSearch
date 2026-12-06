@@ -85,6 +85,42 @@ keys = []
 baseUrl = "https://search.example.internal"
 ```
 
+## MCP gateway
+
+`coldsearch mcp` serves one MCP endpoint in front of the search providers.
+Agents connect once and get every operation of the Exa, Firecrawl, Parallel
+and Tavily APIs as a tool (built from their published API documents), plus the
+hosted MCP tools of Bright Data and TinyFish, under `<upstream>__<tool>`. The
+gateway holds the keys, moves to the next key when one runs out of credit,
+records every request and response, and serves the curated skills in `skills/`.
+
+```bash
+coldsearch mcp                      # stdio, one agent
+coldsearch mcp --http --port 8787   # HTTP at /mcp, many agents
+```
+
+See [the gateway component doc](docs/components/gateway.md) for configuration.
+
+With `--http` the gateway also serves a dashboard at `/dashboard`: what each
+provider account has left, calls and cost per upstream and key, and the most
+recent calls. The page's data needs `COLDSEARCH_GATEWAY_TOKEN` to be set, on
+`127.0.0.1` too. Started with `--allow-rotate`, the page can also re-point a
+provider's key slot. See [Dashboard](docs/components/gateway.md#dashboard).
+
+## Key pools
+
+With several accounts per provider, keep each account's key as its own Doppler
+secret and make the one name every tool reads a reference to one of them.
+`coldsearch keys` shows what each account has left and re-points that name.
+
+```bash
+coldsearch keys status                       # remaining, limit and period end per account
+coldsearch keys rotate firecrawl --dry-run   # say which account it would move to, and why
+coldsearch keys rotate firecrawl             # move
+```
+
+See [the keys component doc](docs/components/keys.md) for configuration.
+
 ## Batch runs
 
 `coldsearch batch` is a resumable JSONL runner for `search`, `extract`, `crawl`,
