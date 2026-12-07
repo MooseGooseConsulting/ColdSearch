@@ -1,7 +1,9 @@
 # ColdSearch Providers — Capability & Tool Matrix
 
-**Single source of truth** for which providers ColdSearch supports, which of each
-vendor's tools are actually wired, and what has been verified against live APIs.
+This matrix records which providers and tools are wired in the existing CLI
+registry and adapters and what has been verified against live APIs. The hosted
+gateway will serve its own approved catalog. See the
+[gateway guide](components/gateway.md) for that rollout.
 This file replaces the former per-provider pages under `docs/providers/` and the
 standalone `docs/CAPABILITY_MATRIX.md`.
 
@@ -12,8 +14,8 @@ machine-checked against the registry (`src/providers.ts`) and the adapters by
 
 ## Normalized capabilities
 
-ColdSearch normalizes every provider to three capabilities. Provider names never
-appear in the agent-facing interface — callers ask for a capability, not a vendor.
+The CLI exposes three common capabilities. Callers can also choose a
+provider-native tool explicitly.
 
 | Capability | Meaning |
 |------------|---------|

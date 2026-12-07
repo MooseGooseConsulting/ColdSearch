@@ -1,42 +1,39 @@
 # ColdSearch
 
-`coldsearch` is a unified search CLI for web search, extraction, and crawling across overlapping provider APIs. The CLI stays simple; the routing, provider selection, and key management live in config and shared runtime code.
+ColdSearch is moving to one internally hosted MCP service for search,
+extraction, and research tools. Configure provider credentials and tools on
+the server. Point each agent harness at the same authenticated HTTP `/mcp`
+endpoint.
 
-`usearch` remains available as a compatibility alias for now.
+The target deployment serves approved versions of provider tools and skills.
+ColdSearch runs pinned vendor MCP implementations on our infrastructure where
+available and makes direct API calls for other supported operations. Upstream
+discovery runs separately so provider edits can be reviewed before they reach
+agents.
 
-## Quick Start
+## Gateway draft
 
-```bash
-npm install
-npm run build
+This branch contains the first gateway implementation. It can serve one
+endpoint to multiple harnesses and already accepts a local OpenAPI specification.
+The pinning and upstream-change workflow is planned. The current prototype can
+also forward to hosted MCP servers and read mutable specifications from remote
+URLs. Those paths are migration work before internal rollout.
 
-# Primary command
-coldsearch --help
+The gateway also has three tools of its own, `coldsearch_fetch`,
+`coldsearch_map` and `coldsearch_crawl`, which read pages, sitemaps and whole
+sites with plain HTTP and so cost no provider credit. They do not run
+JavaScript or pass bot protection; a page that needs either is reported, and
+can be sent to one configured paid tool.
 
-# Compatibility alias
-usearch --help
-```
+See the [gateway guide](docs/components/gateway.md) for an API-only trial,
+the provider update workflow, and the rollout criteria.
 
-Configuration lives at `~/.config/coldsearch/config.toml`. The runtime also falls back to `~/.config/usearch/config.toml` if the new path does not exist yet.
+## Existing CLI
 
-**First run:** copy `config.example.toml` to that path, set provider keys via `doppler:`/`env:` refs (or plain env vars), and fix `providers.searxng.options.baseUrl` if you use SearXNG. Optional: `doppler run -- coldsearch search "query"` to inject secrets without putting keys in the file.
-
-## What ColdSearch Is
-
-- A CLI-first interface over multiple search providers
-- A normalized runtime that hides provider-specific quirks behind shared schemas
-- A config-driven routing layer that lets humans decide provider pools and rotation
-- A local-first tool today, with explicit architectural seams for a future hybrid remote execution backend
-
-## What ColdSearch Is Becoming
-
-ColdSearch is not aiming at MCP as the long-term interface. The long-term direction is still CLI-first, but with optional remote execution:
-
-1. The CLI remains the operator-facing interface.
-2. Some work, especially agentic or long-running jobs, can later be submitted to a remote backend.
-3. That backend can centralize secrets, job state, retries, and async orchestration.
-
-The current implementation remains local-first, but the runtime is now being organized so the CLI and a future remote executor can share the same provider registry, routing logic, and normalization layer.
+The CLI remains available during the transition. The `usearch` alias is still
+supported. The tables and batch examples below describe these existing paths.
+See the [CLI configuration reference](docs/CONFIGURATION.md) for setup and
+[provider coverage](docs/PROVIDERS.md) for the current CLI matrix.
 
 ## Current Capabilities
 
@@ -84,6 +81,7 @@ keys = []
 [providers.searxng.options]
 baseUrl = "https://search.example.internal"
 ```
+
 
 ## Batch runs
 
@@ -139,28 +137,30 @@ npm test
 
 - `docs/NORTH_STAR.md` - Product direction and goals (authority)
 - `docs/architecture.md` - Technical shape, status labels, invariants
-- `docs/PROVIDERS.md` - Capability + tool matrix and per-provider coverage (single source of truth)
-- `docs/CONFIGURATION.md` - Configuration reference and precedence
+- `docs/PROVIDERS.md` - Current CLI capability and provider-tool coverage
+- `docs/CONFIGURATION.md` - Existing CLI configuration and precedence
 - `docs/reviews/2026-07-16-project-review-and-bright-data.md` - Dated project, GitHub, memory, and Bright Data review
 - `docs/reviews/2026-10-11-provider-contract-audit.md` - Dated native-contract audit of all 8 providers for issue #79 (evidence snapshot)
 - `docs/reviews/2026-10-12-live-probe-ledger.md` - Bounded keyless live probes of provider APIs (what is live-verified vs blocked)
 - `docs/follow-ups/` - Draft follow-up issue designs from the #79 alignment set (not yet filed)
-- `plans/2026-06-22-remaining-implementation-master-plan.md` - Active implementation sequence (informational)
+- `plans/2026-06-22-remaining-implementation-master-plan.md` - Historical CLI implementation sequence (reference)
 - `docs/contributing/testing.md` - What to test (and what not to duplicate)
 
 Dated reviews are evidence snapshots. They do not override the North Star,
 architecture, provider matrix, code, or current GitHub state.
 
-## Roadmap
+## Gateway roadmap
 
-- Build searchable recent-result memory and harden cache persistence/operations
-- Add batch execution after cache and memory behavior are stable
-- Add agent run IDs and step-level trace correlation
-- Finish guided configuration/status UX and normalized error classification
-- Keep remote/hybrid execution deferred until the local audit and workflow surfaces are trustworthy
+1. Pin a small initial set of provider tools and skills, and report upstream
+   changes before promoting updates.
+2. Validate a shared internal deployment, including dispatch to direct provider
+   APIs or locally run MCP implementations and readback of the call ledger.
+3. Migrate or explicitly retire each existing CLI workflow. Move superseded
+   instructions out of the active documentation as those decisions land.
+4. Use the gateway's call history for search threads and prevention of
+   avoidable repeat searches.
 
-
-### Agent LLM configuration
+## Existing CLI agent mode
 
 Agent synthesis defaults to Isoquant GLM 5.3 Flash at medium reasoning. Inject
 `ISOQUANT_API_KEY` with Doppler, or configure `[agent.llm] key_ref` to the actual

@@ -109,6 +109,15 @@ export class KeyPoolManager {
     return { value, ref: safeKeyRef(keyRef, provider) };
   }
 
+  /**
+   * Resolve one key reference (`env:`, `doppler:` or literal) without a
+   * registered pool. The MCP gateway uses this for its upstream key lists;
+   * Doppler lookups share the same in-process cache as pool resolution.
+   */
+  resolveRef(keyRef: string): Promise<string> {
+    return this.resolveKeyRef(keyRef);
+  }
+
   private getEffectiveKeyRefs(provider: string, pool: KeyPool): string[] {
     if (Array.isArray(pool.keys) && pool.keys.length > 0) {
       return pool.keys;
@@ -183,8 +192,14 @@ export class KeyPoolManager {
 
     if (ttlMs > 0) {
       this.secretLookups.set(secretName, promise);
-      // Clear in finally so errors don't permanently block subsequent lookups.
-      promise.finally(() => this.secretLookups.delete(secretName));
+      // Clear when the lookup settles so errors don't permanently block
+      // subsequent lookups. Both outcomes are handled here: a promise derived
+      // only to clean up the map must not become an unhandled rejection the
+      // caller never sees.
+      const forget = (): void => {
+        this.secretLookups.delete(secretName);
+      };
+      void promise.then(forget, forget);
     }
 
     return promise;
