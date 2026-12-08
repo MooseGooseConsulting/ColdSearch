@@ -234,6 +234,42 @@ also polls `main` on a one-minute interval, so a missed webhook still
 reconciles within that fallback. The deployment additionally overrides
 `base_url`/`secret_key` at runtime, so the committed values stay placeholders.
 
+The profile uses `use_default_settings.engines.keep_only` to allow only
+`duckduckgo`, `duckduckgo images`, `duckduckgo videos`, `duckduckgo news`,
+`github`, `mdn`, and `arxiv`, inheriting the upstream defaults (including
+the default 3s engine timeout) rather than overriding `engines` manually.
+General coverage is therefore intentionally narrower than the full
+upstream set: general web plus images/videos/news via the DuckDuckGo
+family, code and reference docs via GitHub/MDN, and papers via arXiv.
+No Google/CSE, Bing, or Brave web engine is enabled in this profile.
+A `unresponsive_engines` entry in a search response means an allowed
+engine failed or timed out for that query; it is distinct from
+`keep_only`, which excludes an engine from the profile entirely.
+No separate per-engine timeout is set, because the upstream default
+already applies.
+
+For unattended jobs that must run when the SearXNG profile's DuckDuckGo
+family is unavailable, use the existing native ColdSearch Brave adapter
+explicitly — there is no automatic fallback from SearXNG to Brave:
+
+```bash
+coldsearch search --providers brave --single-provider "query"
+```
+
+That adapter requires the `BRAVE_API_KEY` secret, supplied via env or
+Doppler; the key itself is documented as a config example only and is
+never committed:
+
+```toml
+[providers.brave.keyPool]
+keys = ["doppler:BRAVE_API_KEY"]
+```
+
+Callers should keep one in-flight request per job, de-duplicate/budget
+attempts, and apply backoff when engines are reported unresponsive;
+those controls are caller-side recommendations and are not implemented
+in this profile.
+
 ## Doppler authentication
 
 ColdSearch uses the Doppler CLI for secret retrieval.
