@@ -28,8 +28,12 @@ for how variants and their updates are tracked.
 
 ## Draft deployment
 
-The current draft implements the shared endpoint, API and MCP connector
-paths, key handling, call records, and local skill files. Pinning, automated
+The current draft implements the shared endpoint on the TypeScript SDK v2,
+API and MCP connector paths, key handling, call records, and local skill files.
+HTTP serves the July 2026 protocol and older clients through the SDK's
+stateless fallback. Stdio uses the SDK's per-connection negotiation.
+The provider MCP connector still uses the 2025 wire protocol while those
+providers are being verified. Pinning, automated
 change reports, and enforcing the approved runtime paths are planned. The
 prototype can still forward calls to vendor-hosted MCP servers and refresh
 tool lists or specifications from remote URLs.
@@ -55,7 +59,8 @@ HTTP binds to `127.0.0.1` unless configured otherwise. Expose it through an
 authenticated internal HTTPS endpoint, or bind to the intended private
 interface with `--host`. Clients use the gateway URL and bearer token.
 `GET /healthz` answers without a token. Stdio remains available for local
-development.
+development. Tokenless loopback access validates the Host and Origin headers
+with the SDK's localhost guards.
 
 A gateway-only config needs no `[capabilities]` or `[providers]` sections.
 See the [CLI configuration reference](../CONFIGURATION.md) for the existing
@@ -73,6 +78,13 @@ enabled tool definitions. In `lazy` mode, they can use `coldsearch_find_tools`,
 `coldsearch_describe_tool`, and `coldsearch_call_tool` to discover and call
 them on demand. Both modes also expose `coldsearch_status` and
 `coldsearch_read_skill`.
+
+The target catalog defines the tools and skills that clients see. An imported
+provider tool can be hidden or published with a ColdSearch-owned description
+and schema. Changes to arguments or behavior require a reviewed adapter that
+implements the published contract. Provider skills are inputs to that review.
+ColdSearch can replace them with its own instructions. A harness plugin can
+bundle the endpoint config and those instructions for installation.
 
 ## Rollout criteria
 
@@ -126,6 +138,11 @@ with `[redacted]` in `args` and `error`. `error_class` is `quota`, `auth` or
 the response. In live runs Exa's API did (`costDollars`) and Firecrawl's did on
 scrape and search (`creditsUsed`). Parallel's and Tavily's search responses
 carried none, so calls to those are counted but not priced.
+
+Over HTTP, `session` groups provider attempts from the same request. Over
+stdio, it identifies the connection. A legacy stateless HTTP request may omit
+`client`. An investigation ID for grouping later calls is a separate field
+to define with search threads.
 
 ### Full requests and responses
 

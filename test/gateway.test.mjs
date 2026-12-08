@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client as CurrentClient, StreamableHTTPClientTransport as CurrentHttp } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -482,5 +485,131 @@ components:
     assert.deepEqual(requests.slice(2).map((request) => request.key), [SECRETS["env:KEY_A"], SECRETS["env:KEY_B"]]);
   } finally {
     await new Promise((resolve) => api.close(resolve));
+  }
+});
+
+test("a modern HTTP client can call an approved tool on a legacy MCP provider and inspect both attempts", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-modern-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { Server: LegacyServer } = await import("@modelcontextprotocol/sdk/server/index.js");
+  const { StreamableHTTPServerTransport: LegacyHttp } =
+    await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+  const { CallToolRequestSchema, ListToolsRequestSchema } =
+    await import("@modelcontextprotocol/sdk/types.js");
+
+  const received = [];
+  const provider = createServer(async (req, res) => {
+    const legacy = new LegacyServer({ name: "fixture-provider", version: "1.0.0" }, { capabilities: { tools: {} } });
+    legacy.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [tool("web_search_exa"), tool("hidden_admin")],
+    }));
+    legacy.setRequestHandler(CallToolRequestSchema, async (request) => {
+      received.push(request.params);
+      return req.headers.authorization === `Bearer ${SECRETS["env:KEY_A"]}`
+        ? { isError: true, content: [{ type: "text", text: "HTTP 402 credits exhausted" }] }
+        : { content: [], structuredContent: { echoed: request.params.arguments.query, costDollars: { total: 0.01 } } };
+    });
+    const transport = new LegacyHttp();
+    await legacy.connect(transport);
+    try {
+      await transport.handleRequest(req, res);
+    } finally {
+      await legacy.close();
+    }
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    provider.closeAllConnections();
+    return new Promise((resolve) => provider.close(resolve));
+  });
+
+  const config = makeConfig(dir, {
+    fixture: {
+      kind: "mcp",
+      url: `http://127.0.0.1:${provider.address().port}/mcp`,
+      keys: ["env:KEY_A", "env:KEY_B"],
+      include: ["web_search_exa"],
+    },
+  });
+  const core = new GatewayCore(config, { resolveKey });
+  const skills = [{ name: "routing", description: "Choose a tool", body: "ColdSearch instructions." }];
+  const server = await startHttpGateway(core, skills, { host: "127.0.0.1", port: 0, token: "gateway-token" });
+  const client = new CurrentClient(
+    { name: "sdk-v2-test", version: "1.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } }
+  );
+  try {
+    const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
+    await client.connect(new CurrentHttp(url, { requestInit: { headers: { Authorization: "Bearer gateway-token" } } }));
+    assert.equal(client.getProtocolEra(), "modern");
+    assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), [
+      "coldsearch_status", "coldsearch_read_skill", "fixture__web_search_exa",
+    ]);
+
+    const denied = await client.callTool({ name: "fixture__hidden_admin" });
+    assert.equal(denied.isError, true);
+    assert.equal(received.length, 0);
+
+    const skill = await client.readResource({ uri: "skill://routing" });
+    assert.equal(skill.contents[0].text, "ColdSearch instructions.");
+
+    const response = await client.callTool({
+      name: "fixture__web_search_exa",
+      arguments: { query: "look this up" },
+    });
+    assert.equal(response.isError, undefined);
+    assert.equal(response.structuredContent.echoed, "look this up");
+    assert.deepEqual(response.content, []);
+    assert.deepEqual(received.map(({ name, arguments: args }) => [name, args]), [
+      ["web_search_exa", { query: "look this up" }],
+      ["web_search_exa", { query: "look this up" }],
+    ]);
+
+    const rows = readLedger(dir);
+    assert.deepEqual(rows.map(({ ok, attempt, error_class }) => [ok, attempt, error_class]), [
+      [false, 1, "quota"],
+      [true, 2, undefined],
+    ]);
+    assert.equal(rows[0].session, rows[1].session);
+    assert.equal(rows[1].client, "sdk-v2-test/1.0.0");
+    assert.deepEqual(rows[1].cost, { usd: 0.01 });
+  } finally {
+    await client.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await core.close();
+  }
+});
+
+test("a modern client can execute a ColdSearch tool over the built CLI's stdio entry point", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-stdio-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const configPath = path.join(dir, "config.toml");
+  writeFileSync(configPath, `[gateway]
+mode = "lazy"
+ledger = ${JSON.stringify(path.join(dir, "ledger.jsonl"))}
+state = ${JSON.stringify(path.join(dir, "state.json"))}
+skills_dir = ${JSON.stringify(path.join(dir, "skills"))}
+
+[gateway.upstreams.fixture]
+url = "http://127.0.0.1:1/mcp"
+auth = "none"
+`);
+
+  const client = new CurrentClient(
+    { name: "stdio-v2-test", version: "1.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } }
+  );
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath,
+      args: [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "mcp", "--config", configPath],
+      stderr: "pipe",
+    }));
+    assert.equal(client.getProtocolEra(), "modern");
+    const response = await client.callTool({ name: "coldsearch_status" });
+    assert.equal(JSON.parse(response.content[0].text).mode, "lazy");
+  } finally {
+    await client.close();
   }
 });

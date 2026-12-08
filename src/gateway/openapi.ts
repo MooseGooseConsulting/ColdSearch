@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/server";
 import { parse as parseYaml } from "yaml";
 import { APP_USER_AGENT } from "../app.js";
 import type { UpstreamConfig } from "./config.js";
@@ -128,7 +128,7 @@ export function operationsFromSpec(spec: Json, taken: Set<string> = new Set()): 
         tool: {
           name: toolName(method, path, raw.operationId, taken),
           description: description.slice(0, DESCRIPTION_LIMIT),
-          inputSchema: { type: "object", properties: properties as Record<string, object>, ...(required.length ? { required: [...new Set(required)] } : {}) },
+          inputSchema: { type: "object", properties: properties as Tool["inputSchema"]["properties"], ...(required.length ? { required: [...new Set(required)] } : {}) },
           annotations: { readOnlyHint: method === "get" },
         },
         method,

@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import type { CallToolResult, Tool } from "@modelcontextprotocol/server";
 import { APP_VERSION } from "../app.js";
 import { KeyPoolManager } from "../engine/keypool.js";
 import { safeKeyRef } from "../logging/usage.js";
@@ -16,9 +15,8 @@ export interface UpstreamClient {
   listTools(): Promise<{ tools: Tool[] }>;
   callTool(
     params: { name: string; arguments?: Record<string, unknown> },
-    resultSchema?: undefined,
     options?: { timeout?: number; resetTimeoutOnProgress?: boolean }
-  ): Promise<unknown>;
+  ): Promise<CallToolResult>;
   close(): Promise<void>;
 }
 
@@ -120,10 +118,15 @@ export const httpConnector: Connector = async (upstream, keyValue) => {
   } else if (upstream.auth === "query") {
     url.searchParams.set(upstream.authName, keyValue);
   }
-  const client = new Client({ name: "coldsearch-gateway", version: APP_VERSION });
+  // The draft still connects to older provider MCP servers. Keep the existing
+  // wire negotiation until the pinned provider deployments are verified.
+  const client = new Client(
+    { name: "coldsearch-gateway", version: APP_VERSION },
+    { versionNegotiation: { mode: "legacy" } }
+  );
   const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers } });
   await client.connect(transport);
-  return client as unknown as UpstreamClient;
+  return client;
 };
 
 /** Connect by the upstream's kind: its API document, or its hosted MCP server. */
@@ -328,10 +331,10 @@ export class GatewayCore {
       try {
         const client = await this.connect(upstream, keyRef);
         entry.args = this.ledger.formatArgs(args, this.secrets);
-        const result = (await client.callTool({ name: tool, arguments: args }, undefined, {
+        const result = await client.callTool({ name: tool, arguments: args }, {
           timeout: CALL_TIMEOUT_MS,
           resetTimeoutOnProgress: true,
-        })) as CallToolResult;
+        });
         entry.duration_ms = this.now() - started;
         entry.result_bytes = JSON.stringify(result).length;
         last = result;

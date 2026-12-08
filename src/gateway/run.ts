@@ -1,14 +1,15 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from "@modelcontextprotocol/node";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { loadConfig } from "../config.js";
 import { resolveGatewayConfig, type GatewayConfig, type GatewayMode } from "./config.js";
 import { GatewayCore } from "./core.js";
 import { createGatewayServer } from "./server.js";
 import { loadSkills, type GatewaySkill } from "./skills.js";
 
-export const GATEWAY_HELP = `coldsearch mcp - MCP gateway in front of search providers' own MCP servers
+export const GATEWAY_HELP = `coldsearch mcp - Serve ColdSearch tools and skills over MCP
 
 Usage:
   coldsearch mcp [options]            Serve one agent over stdio
@@ -91,8 +92,8 @@ function tokenMatches(header: string | undefined, token: string): boolean {
 }
 
 /**
- * Serve the gateway over streamable HTTP. One MCP session per connected
- * agent, all sharing `core`. Resolves once the server is listening.
+ * Serve the gateway over Streamable HTTP. The SDK handles both protocol eras
+ * and each request uses the same ColdSearch core.
  */
 export async function startHttpGateway(
   core: GatewayCore,
@@ -104,7 +105,19 @@ export async function startHttpGateway(
       `Refusing to serve on ${options.host} without a token: set COLDSEARCH_GATEWAY_TOKEN, or bind to 127.0.0.1`
     );
   }
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const reportError = (error: Error) => {
+    process.stderr.write(`coldsearch gateway: request failed (${error.message})\n`);
+  };
+  // The SDK's legacy HTTP fallback is stateless. The supported operations
+  // work in the legacy client test. Session-dependent harness flows still
+  // need checking against the deployed endpoint.
+  const mcp = createMcpHandler(() => createGatewayServer(core, skills), {
+    legacy: "stateless",
+    onerror: reportError,
+  });
+  const handleMcp = toNodeHandler(mcp, { onerror: reportError });
+  const validateLocalHost = localhostHostValidation();
+  const validateLocalOrigin = localhostOriginValidation();
 
   const send = (res: ServerResponse, status: number, body: unknown): void => {
     res.writeHead(status, { "Content-Type": "application/json" });
@@ -126,39 +139,19 @@ export async function startHttpGateway(
       return;
     }
 
-    const sessionId = req.headers["mcp-session-id"];
-    const existing = typeof sessionId === "string" ? sessions.get(sessionId) : undefined;
-    if (existing) {
-      await existing.handleRequest(req, res);
-      return;
-    }
-    if (typeof sessionId === "string") {
-      send(res, 404, { jsonrpc: "2.0", error: { code: -32001, message: "Unknown session; reconnect" }, id: null });
-      return;
-    }
-    if (req.method !== "POST") {
-      send(res, 400, { jsonrpc: "2.0", error: { code: -32000, message: "Start with an initialize POST" }, id: null });
-      return;
-    }
-
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      onsessioninitialized: (id) => {
-        sessions.set(id, transport);
-      },
-    });
-    transport.onclose = () => {
-      if (transport.sessionId) sessions.delete(transport.sessionId);
-    };
-    await createGatewayServer(core, skills).connect(transport);
-    await transport.handleRequest(req, res);
+    if (!options.token && (!validateLocalHost(req, res) || !validateLocalOrigin(req, res))) return;
+    await handleMcp(req, res);
   };
 
   const server = createServer((req, res) => {
     handle(req, res).catch((error: unknown) => {
-      process.stderr.write(`coldsearch gateway: request failed (${(error as Error).message})\n`);
+      reportError(error as Error);
       if (!res.headersSent) send(res, 500, { error: "Internal gateway error" });
+      else res.destroy();
     });
+  });
+  server.once("close", () => {
+    void mcp.close().catch(reportError);
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -198,10 +191,14 @@ export async function runGatewayCli(args: string[]): Promise<void> {
     return;
   }
 
-  const transport = new StdioServerTransport();
-  transport.onclose = () => {
-    void core.close().finally(() => process.exit(0));
-  };
-  await createGatewayServer(core, skills).connect(transport);
+  const stdio = serveStdio(() => createGatewayServer(core, skills), {
+    onerror: (error) => note(`stdio failed (${error.message})`),
+  });
+  process.stdin.once("end", () => {
+    void stdio.close().finally(() => core.close()).catch((error: Error) => {
+      note(`stdio shutdown failed (${error.message})`);
+      process.exitCode = 1;
+    });
+  });
   note(`serving on stdio; ${summary}`);
 }

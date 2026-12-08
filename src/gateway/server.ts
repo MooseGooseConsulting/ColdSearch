@@ -1,15 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import {
-  CallToolRequestSchema,
-  GetPromptRequestSchema,
-  ListPromptsRequestSchema,
-  ListResourcesRequestSchema,
-  ListToolsRequestSchema,
-  ReadResourceRequestSchema,
-  type CallToolResult,
-  type Tool,
-} from "@modelcontextprotocol/sdk/types.js";
+import { Server, type CallToolResult, type Tool } from "@modelcontextprotocol/server";
 import { APP_VERSION } from "../app.js";
 import { NAME_SEPARATOR, type GatewayCore, type GatewayTool } from "./core.js";
 import type { GatewaySkill } from "./skills.js";
@@ -112,7 +102,7 @@ function findTools(all: GatewayTool[], query: string, upstream?: string): string
   return lines.join("\n");
 }
 
-/** Instructions sent to each agent at connect time. */
+/** Instructions returned during MCP discovery or initialization. */
 export function buildInstructions(core: GatewayCore, skills: GatewaySkill[]): string {
   const upstreams = core.config.upstreams.map((upstream) => upstream.name).join(", ");
   const lines = [
@@ -131,8 +121,8 @@ export function buildInstructions(core: GatewayCore, skills: GatewaySkill[]): st
 }
 
 /**
- * Build the MCP server one connected agent talks to. Each connection gets its
- * own server; they all share `core`.
+ * Build a server for an HTTP request or a stdio connection. Provider
+ * connections and the ledger belong to the shared core.
  */
 export function createGatewayServer(core: GatewayCore, skills: GatewaySkill[]): Server {
   const session = randomUUID();
@@ -144,21 +134,16 @@ export function createGatewayServer(core: GatewayCore, skills: GatewaySkill[]): 
     }
   );
 
-  const context = () => {
-    const client = server.getClientVersion();
-    return { session, client: client ? `${client.name}/${client.version}` : undefined };
-  };
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
+  server.setRequestHandler("tools/list", async () => {
     const own = ownTools(core, skills);
     if (core.config.mode === "lazy") return { tools: own };
     const upstream = await core.listTools();
     return { tools: [...own, ...upstream.map((entry) => ({ ...entry.tool, name: entry.name }))] };
   });
 
-  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
-    const { name } = request.params;
-    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+  server.setRequestHandler("tools/call", async (request): Promise<CallToolResult> => {
+    let { name } = request.params;
+    let args = request.params.arguments ?? {};
 
     if (name === STATUS_TOOL) {
       return text(JSON.stringify(core.status(), null, 2));
@@ -188,18 +173,22 @@ export function createGatewayServer(core: GatewayCore, skills: GatewaySkill[]): 
       if (name === CALL_TOOL) {
         if (typeof args.name !== "string") return text(`${CALL_TOOL} needs a tool name.`, true);
         const inner = args.arguments;
-        const innerArgs = inner && typeof inner === "object" && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {};
-        return core.callTool(args.name, innerArgs, context());
+        name = args.name;
+        args = inner && typeof inner === "object" && !Array.isArray(inner) ? (inner as Record<string, unknown>) : {};
       }
     }
-    return core.callTool(name, args, context());
+    // Legacy stateless HTTP calls may omit client identity. The ledger's
+    // session field still groups all provider attempts within the request.
+    const client = server.getClientVersion();
+    const result = await core.callTool(name, args, { session, client: client && `${client.name}/${client.version}` });
+    return server.projectCallToolResult(result, undefined);
   });
 
-  server.setRequestHandler(ListPromptsRequestSchema, async () => ({
+  server.setRequestHandler("prompts/list", async () => ({
     prompts: skills.map((skill) => ({ name: skill.name, description: skill.description })),
   }));
 
-  server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+  server.setRequestHandler("prompts/get", async (request) => {
     const skill = skills.find((candidate) => candidate.name === request.params.name);
     if (!skill) throw new Error(`Unknown skill: ${request.params.name}`);
     return {
@@ -208,7 +197,7 @@ export function createGatewayServer(core: GatewayCore, skills: GatewaySkill[]): 
     };
   });
 
-  server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+  server.setRequestHandler("resources/list", async () => ({
     resources: skills.map((skill) => ({
       uri: `skill://${skill.name}`,
       name: skill.name,
@@ -217,7 +206,7 @@ export function createGatewayServer(core: GatewayCore, skills: GatewaySkill[]): 
     })),
   }));
 
-  server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+  server.setRequestHandler("resources/read", async (request) => {
     const skill = skills.find((candidate) => `skill://${candidate.name}` === request.params.uri);
     if (!skill) throw new Error(`Unknown resource: ${request.params.uri}`);
     return { contents: [{ uri: request.params.uri, mimeType: "text/markdown", text: skill.body }] };
