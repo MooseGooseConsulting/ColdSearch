@@ -1,7 +1,16 @@
 # SearXNG settings
 # https://docs.searxng.org/admin/settings/settings.html
 
-use_default_settings: true
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - duckduckgo images
+      - duckduckgo videos
+      - duckduckgo news
+      - github
+      - mdn
+      - arxiv
 
 general:
   instance_name: "ColdSearch SearXNG"
@@ -26,27 +35,3 @@ search:
     - html
     - json
 
-engines:
-  - name: google
-    engine: google
-    shortcut: g
-    timeout: 3.0
-  
-  - name: bing
-    engine: bing
-    shortcut: b
-    timeout: 3.0
-
-  - name: duckduckgo
-    engine: duckduckgo
-    shortcut: ddg
-    timeout: 3.0
-
-  - name: brave
-    engine: brave
-    shortcut: br
-    timeout: 3.0
-
-# Disable generic engines that often fail or are slow
-  - name: wikipedia
-    disabled: true
