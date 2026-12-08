@@ -44,9 +44,7 @@ export class BraveAdapter implements SearchAdapter {
     options?: AdapterCallOptions
   ): Promise<NormalizedResult[]> {
     const url = new URL("https://api.search.brave.com/res/v1/web/search");
-    const count = typeof options?.limit === "number" && Number.isFinite(options.limit)
-      ? Math.min(20, Math.max(1, Math.floor(options.limit)))
-      : clampIntegerOption(options?.providerOptions?.count, 1, 20, 10);
+    const count = clampIntegerOption(options?.limit ?? options?.providerOptions?.count, 1, 20, 10);
     url.searchParams.set("q", query);
     // Brave caps `count` at 20 results per request.
     url.searchParams.set("count", String(count));
