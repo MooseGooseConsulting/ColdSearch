@@ -153,6 +153,27 @@ function errorResult(message: string): CallToolResult {
   return { content: [{ type: "text", text: message }], isError: true };
 }
 
+/** A very short secret can otherwise redact MCP's own field names or type enums. */
+function resultShapeIntact(original: CallToolResult, redacted: CallToolResult): boolean {
+  if (!Array.isArray(original.content) || !Array.isArray(redacted.content) || original.content.length !== redacted.content.length) return false;
+  if (typeof original.isError === "boolean" && redacted.isError !== original.isError) return false;
+  return original.content.every((before, index) => {
+    const after = redacted.content[index];
+    if (!after || before.type !== after.type) return false;
+    if (before.type === "text") return after.type === "text" && typeof after.text === "string";
+    if (before.type === "image" || before.type === "audio") {
+      return (after.type === "image" || after.type === "audio") && typeof after.data === "string" && typeof after.mimeType === "string";
+    }
+    if (before.type === "resource_link") return after.type === "resource_link" && typeof after.uri === "string" && typeof after.name === "string";
+    if (before.type === "resource") {
+      return after.type === "resource" && !!after.resource && typeof after.resource.uri === "string" &&
+        (("text" in before.resource && "text" in after.resource && typeof after.resource.text === "string") ||
+         ("blob" in before.resource && "blob" in after.resource && typeof after.resource.blob === "string"));
+    }
+    return true;
+  });
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -523,13 +544,14 @@ export class GatewayCore {
         entry.args = this.ledger.formatArgs(sent, this.secrets);
         // An upstream can echo credentials in its result. Scrub those before
         // returning the result to the agent or recording the attempt.
-        const result = redactDeep(
-          await client.callTool({ name: tool, arguments: sent }, {
+        const original = await client.callTool({ name: tool, arguments: sent }, {
             timeout: CALL_TIMEOUT_MS,
             resetTimeoutOnProgress: true,
-          }),
-          this.secrets
-        );
+          });
+        let result = redactDeep(original, this.secrets);
+        if (!resultShapeIntact(original, result)) {
+          result = errorResult("Provider result withheld because credential redaction would invalidate its MCP structure.");
+        }
         entry.duration_ms = this.now() - started;
         entry.result_bytes = JSON.stringify(result).length;
         last = result;

@@ -271,6 +271,20 @@ test("short and escaped credentials are redacted from results and persisted JSON
   }
 });
 
+test("an unusually short credential cannot turn a tool result into malformed MCP", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cs-gw-"));
+  const { connector } = fakeUpstreams({ tavilymcp: {
+    tools: [tool("tavily_search")], call: async () => ok({ secret: "t" }),
+  } });
+  const core = new GatewayCore(makeConfig(dir, { tavilymcp: { keys: ["env:KEY_A"] } }), {
+    connector, resolveKey: async () => "t",
+  });
+  const result = await core.callTool("tavilymcp__tavily_search", {}, ctx);
+  assert.equal(result.isError, true);
+  assert.equal(result.content[0].type, "text");
+  assert.match(result.content[0].text, /withheld.*redaction/);
+});
+
 test("a failed cached Doppler lookup leaves the gateway process and healthy upstream running", () => {
   if (process.platform === "win32") return;
   const dir = mkdtempSync(path.join(tmpdir(), "cs-doppler-failure-"));
